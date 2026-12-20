@@ -1,0 +1,5 @@
+# Keep config, database and vendor code private.
+<FilesMatch "^(config(\.sample)?\.php|composer\.(json|lock))$">
+  Require all denied
+</FilesMatch>
+RedirectMatch 404 ^.*/api/(data|vendor)(/|$)

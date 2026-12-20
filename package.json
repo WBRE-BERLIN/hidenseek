@@ -1,0 +1,10 @@
+{
+  "name": "hidenseek",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "data": "tools/fetch-osm.sh && node tools/build-data.mjs",
+    "dev": "php -S 0.0.0.0:8080 -t ."
+  }
+}

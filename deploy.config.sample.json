@@ -1,0 +1,18 @@
+{
+  "site": "https://your-subdomain.example.de",
+  "ftp": {
+    "host": "w0123456.kasserver.com",
+    "port": 21,
+    "user": "f0123456",
+    "password": "",
+    "dir": "/your-subdomain.example.de/public/"
+  },
+  "db": {
+    "host": "localhost",
+    "name": "d0123456",
+    "user": "d0123456",
+    "password": ""
+  },
+  "anthropic_key": "",
+  "push_subject": "mailto:you@example.de"
+}

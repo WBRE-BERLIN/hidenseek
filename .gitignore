@@ -1,0 +1,9 @@
+tools/raw/
+node_modules/
+api/config.php
+api/data/
+api/uploads/*
+!api/uploads/.htaccess
+api/vendor/
+deploy.config.json
+.deploy-state.json
