@@ -69,14 +69,35 @@ if (!todo.length) { console.log('Nothing changed since the last deploy. (Use --a
 const q = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
 const dir = '/' + cfg.ftp.dir.replace(/^\/+|\/+$/g, '') + '/', base = `ftp://${cfg.ftp.host}:${cfg.ftp.port || 21}${dir === '//' ? '/' : dir}`;
 // The password goes into a private temp file, never onto the command line.
-const tls = cfg.ftp.tls === false ? [] : ['ssl-reqd']; // all-inkl: explicit TLS on port 21
-const lines = [...tls, 'ftp-create-dirs', 'silent', 'show-error', 'fail', 'connect-timeout = 20', `user = ${q(cfg.ftp.user + ':' + cfg.ftp.password)}`];
-todo.forEach((f, i) => { if (i) lines.push('next', ...tls, 'ftp-create-dirs', 'silent', 'show-error', 'fail', `user = ${q(cfg.ftp.user + ':' + cfg.ftp.password)}`); lines.push(`upload-file = ${q(f.local)}`, `url = ${q(base + f.remote.split('/').map(encodeURIComponent).join('/'))}`); });
-writeFileSync(join(tmp, 'curl.cfg'), lines.join('\n') + '\n', { mode: 0o600 });
+// The password goes into a private temp file, never onto the command line.
+// TLS 1.2 on purpose: with TLS 1.3 some FTP servers cut uploads short ("426").
+const common = [...(cfg.ftp.tls === false ? [] : ['ssl-reqd', 'tls-max = 1.2']), 'silent', 'show-error', 'connect-timeout = 20', `user = ${q(cfg.ftp.user + ':' + cfg.ftp.password)}`];
+const url = (f) => `url = ${q(base + f.remote.split('/').map(encodeURIComponent).join('/'))}`;
+const curl = (blocks, quiet) => {
+  writeFileSync(join(tmp, 'curl.cfg'), blocks.map((b) => [...common, ...b].join('\n')).join('\nnext\n') + '\n', { mode: 0o600 });
+  const r = spawnSync('curl', ['-K', join(tmp, 'curl.cfg')], { stdio: quiet ? 'ignore' : ['ignore', 'inherit', 'pipe'], encoding: 'utf8' });
+  if (r.error) die('curl not found. Install curl and try again.');
+  return r;
+};
+// Ask the server for each file's size; a file only counts as uploaded when the size matches.
+const verify = (list) => {
+  curl(list.map((f, i) => ['head', `output = ${q(join(tmp, 'h' + i))}`, url(f)]), true);
+  return list.filter((f, i) => { let h = ''; try { h = readFileSync(join(tmp, 'h' + i), 'utf8'); rmSync(join(tmp, 'h' + i)); } catch { /* missing */ } return +(/Content-Length:\s*(\d+)/i.exec(h)?.[1] ?? -1) !== statSync(f.local).size; });
+};
+// Check login and folder once before sending anything.
+const probe = curl([['list-only', 'output = ' + q(join(tmp, 'ls')), `url = ${q(base)}`]]);
+if (probe.status !== 0) die(`Cannot open ${base} (${(probe.stderr || '').trim().split('\n').pop()}).\n  "530"/"Access denied" = wrong FTP user or password, "resolve"/"connect" = host unreachable, "550"/"not exist" = folder not found (check ftp.dir).`);
 console.log(`Uploading ${todo.length} file(s) to ${cfg.ftp.host}${dir} …`);
-const r = spawnSync('curl', ['-K', join(tmp, 'curl.cfg')], { stdio: 'inherit' });
-if (r.error) die('curl not found. Install curl and try again.');
-if (r.status !== 0) die(`Upload failed (curl exit ${r.status}). 67 = wrong FTP user/password, 6/7 = host unreachable, 9 = folder not found (check ftp.dir).`);
+let left = todo, lastErr = '';
+for (let round = 1; round <= 4 && left.length; round++) {
+  if (round > 1) console.log(`  ${left.length} file(s) arrived incomplete, sending again (try ${round})…`);
+  lastErr = curl(left.map((f) => ['ftp-create-dirs', `upload-file = ${q(f.local)}`, url(f)])).stderr || '';
+  left = verify(left);
+}
+if (left.length) {
+  console.error(lastErr.trim().split('\n').slice(-3).join('\n'));
+  die(`${left.length} file(s) could not be uploaded completely: ${left.slice(0, 5).map((f) => f.remote).join(', ')}. Run the command again.`);
+}
 for (const f of todo) if (!f.once) state.files[f.remote] = f.hash;
 writeFileSync(statePath, JSON.stringify(state));
 
@@ -85,7 +106,8 @@ const site = (cfg.site || '').replace(/\/+$/, '');
 if (site) {
   try {
     if (unpack) { const t = await (await fetch(`${site}/${unpack}`)).text(); console.log('SDK unpacked on the server: ' + t.slice(0, 80)); if (!t.startsWith('ok')) console.log('  ! Unpacking failed. Delete api/vendor-*.zip and api/unpack-*.php on the server by FTP.'); }
-    const ping = await (await fetch(`${site}/api/?a=ping`, { method: 'POST' })).json();
+    const res = await fetch(`${site}/api/?a=ping`, { method: 'POST' }), body = await res.text();
+    let ping = {}; try { ping = JSON.parse(body); } catch { throw new Error(`HTTP ${res.status} ${body.slice(0, 200) || '(empty answer: usually a PHP error, e.g. wrong database details)'}`); }
     console.log(ping.ok ? `✔ Live at ${site}  (database ok, Claude modes ${ping.ai ? 'ready' : 'off: set anthropic_key and run with --with-ai'})` : '! Server answered, but not as expected: ' + JSON.stringify(ping));
   } catch (e) { console.log(`! Uploaded, but the check of ${site}/api/ failed: ${e.message}`); }
 } else console.log('✔ Uploaded.');
