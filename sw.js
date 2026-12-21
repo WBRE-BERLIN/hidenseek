@@ -1,10 +1,11 @@
 // Service worker: app shell + map tiles offline, push notifications.
-const V = 'hs-v8';
+const V = 'hs-v9';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/ai.js', 'js/geo.js', 'js/mapview.js', 'js/rules.js', 'js/store.js',
-  'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'data/berlin.json', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon.svg'];
+  'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'data/berlin.json', 'manifest.webmanifest', 'img/icon-192.png', 'img/icon.svg'];
 const TILES = 'hs-tiles', TILE_HOST = 'tiles.openfreemap.org';
 
-self.addEventListener('install', (e) => { e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
+// One missing file must never stop the worker from installing (no worker = no push, no offline).
+self.addEventListener('install', (e) => { e.waitUntil(caches.open(V).then((c) => Promise.all(SHELL.map((u) => c.add(u).catch(() => {})))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('hs-v') && k !== V).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
@@ -47,7 +48,7 @@ self.addEventListener('push', (e) => {
       const m = await (await caches.open('hs-meta')).match('game'), g = m ? await m.json() : null;
       if (g) { code = g.code; const r = await fetch('api/?a=peek', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(g) }); const j = await r.json(); if (j.title) { title = j.title; body = j.body; } }
     } catch { /* show the generic text */ }
-    await self.registration.showNotification(title, { body, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', tag: 'hs', renotify: true, data: { code } });
+    await self.registration.showNotification(title, { body, icon: 'img/icon-192.png', badge: 'img/icon-192.png', tag: 'hs', renotify: true, data: { code } });
   })());
 });
 self.addEventListener('notificationclick', (e) => {

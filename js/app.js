@@ -30,7 +30,7 @@ const linkFor = (code) => location.origin + location.pathname + '#g/' + code;
 let DATA = null;
 const loadData = () => DATA ? Promise.resolve(DATA) : fetch('data/berlin.json').then((r) => r.json()).then((d) => (DATA = d));
 export const G = {}; // current game session
-export const VERSION = '2026-12-21 d';
+export const VERSION = '2026-12-21 e';
 
 // ---- home ------------------------------------------------------------------------
 function viewHome() {
@@ -717,12 +717,14 @@ function sheetMore(s) {
   s.body.append(btn('Leave this game', () => { if (confirm('Remove this game from this phone?')) { forgetGame(g.code); location.hash = ''; } }, 'block ghost'));
 }
 
+// The service worker carries push and offline use. If it is not running, say so instead of waiting forever.
+const swReady = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, rej) => setTimeout(() => rej(new Error('the background part of the app is not running. Use "Check for update and reload" under More, then try again')), 6000))]);
 // ---- push notifications ---------------------------------------------------------------------------
 async function enablePush() {
   try {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return toast('Not supported here. On iPhone, add the app to the Home Screen first.', 6000);
     if (await Notification.requestPermission() !== 'granted') return toast('Notifications were not allowed');
-    const reg = await navigator.serviceWorker.ready, key = (await api('ping')).vapid;
+    const reg = await swReady(), key = (await api('ping')).vapid;
     const raw = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
     const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
     await api('subscribe', { code: G.game.code, pid: me.pid, endpoint: sub.endpoint });
@@ -734,7 +736,7 @@ async function enablePush() {
 async function autoPush(game) {
   try {
     if (!('serviceWorker' in navigator) || !('PushManager' in window) || Notification.permission !== 'granted') return;
-    const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (!sub) return;
+    const sub = await (await swReady()).pushManager.getSubscription(); if (!sub) return;
     await api('subscribe', { code: game.code, pid: me.pid, endpoint: sub.endpoint });
     await (await caches.open('hs-meta')).put('game', new Response(JSON.stringify({ code: game.code, pid: me.pid })));
   } catch { /* offline: next time */ }
