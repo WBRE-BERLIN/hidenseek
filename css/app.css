@@ -113,3 +113,7 @@ canvas.mask { position: absolute; left: 0; top: 0; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .pcard, .pcard.in, .pcard.show, .pcard.out { transition: none; } .pcard.show .front::after { animation: none; } }
 .pcard .face.pic { border: 0; padding: 0; background: #1f2433; } .pcard .face.pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .pcard .face.pic::after { display: none; }
+.reel { height: 168px; overflow: hidden; border-radius: 16px; background: #fff; border: 3px solid var(--c); position: relative; }
+.reel::before, .reel::after { content: ''; position: absolute; left: 0; right: 0; height: 56px; z-index: 1; pointer-events: none; } .reel::before { top: 0; background: linear-gradient(#fff, rgba(255,255,255,.2)); } .reel::after { bottom: 0; background: linear-gradient(rgba(255,255,255,.2), #fff); }
+.reel .strip > div { height: 56px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; padding: 0 12px; text-align: center; }
+.reel .strip > div.hit { color: #fff; background: var(--c); }

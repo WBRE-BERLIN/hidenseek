@@ -134,7 +134,8 @@ export const hiderPos = () => G.loc.pos || myStation() || null;
 
 function incoming(events) {
   for (const e of events) if (e.data?.n) { toast(e.data.n, 5000); navigator.vibrate?.([80, 60, 80]); }
-  const cu = events.find((e) => e.type === 'curse' && curse(e.data?.curse)); if (cu && !isH()) revealCards(['c:' + cu.data.curse], 'The hider cast a curse on you!', () => openSheet(sheetCurses));
+  const cu = events.find((e) => e.type === 'curse' && curse(e.data?.curse)); if (cu && !isH()) revealCards(['c:' + cu.data.curse], '🪄 You got cursed!', () => openSheet(sheetCurses));
+  const rz = events.find((e) => e.type === 'a' && e.data?.ans === 'randomized'); if (rz && !isH() && state().q.get(rz.data.q)) openSheet(sheetSpin, state().q.get(rz.data.q));
   const q = events.find((e) => e.type === 'q'); if (q && isH() && !G.sheet) openSheet(sheetAnswer, state().q.get(q.uid));
 }
 
@@ -464,6 +465,24 @@ function sheetThermo(s, itemId) {
     btn('Cancel this thermometer', () => { G.game.emit('ts', { cancel: true }); closeSheet(); }, 'block ghost'));
 }
 
+// ---- randomize: the app picks the replacement question on a spinning reel -------------------
+function sheetSpin(s, q) {
+  const c = cat(q.cat), size = G.game.cfg.size; s.setTitle('🎲 Randomize');
+  let pool = c.items.filter((it) => sizeOk(it.size, size) && it.id !== q.item && !it.choose && !timesAsked(c.id, it.id));
+  if (!pool.length) pool = c.items.filter((it) => sizeOk(it.size, size) && it.id !== q.item);
+  const ROW = 56, pick = pool[Math.floor(Math.random() * pool.length)], loops = Math.max(3, Math.ceil(36 / pool.length));
+  const rows = []; for (let i = 0; i < loops; i++) rows.push(...[...pool].sort(() => Math.random() - 0.5)); rows.push(pool[(pool.indexOf(pick) + pool.length - 1) % pool.length], pick, pool[(pool.indexOf(pick) + 1) % pool.length]);
+  const strip = h('div', { class: 'strip' }, rows.map((it) => h('div', {}, it.name))), out = h('div', {});
+  const go = btn('Spin!', () => {
+    go.disabled = true; strip.style.transition = 'transform 4.2s cubic-bezier(.12,.6,.1,1)'; strip.style.transform = `translateY(${-(rows.length - 3) * ROW}px)`;
+    const tick = setInterval(() => navigator.vibrate?.(8), 180);
+    setTimeout(() => { clearInterval(tick); navigator.vibrate?.([60, 40, 120]); strip.children[rows.length - 2].classList.add('hit');
+      out.replaceChildren(h('p', { class: 'qtext center' }, `${c.icon} ${pick.name}`), btn('Ask this question', () => startDraft(c.id, pick.id), 'primary block')); go.remove(); }, 4400);
+  }, 'primary block');
+  s.body.append(h('p', { class: 'small muted' }, `The hider played Randomize on "${q.title}". You must ask a random other ${c.name} question instead. ${pool.length} to choose from.`),
+    h('div', { class: 'reel', style: `--c:${c.color}` }, strip), go, out);
+}
+
 // ---- answering -----------------------------------------------------------------------------
 export function ansLabel(q) {
   if (q.ans == null) return 'waiting…';
@@ -481,7 +500,7 @@ const setZone = (st) => { G.game.emit('hz', { station: st.n }, 'h'); G.map.flyTo
 function sheetAnswer(s, q0) {
   const q = state().q.get(q0.id) || q0, c = cat(q.cat), it = item(q.cat, q.item) || {}, cx = ctx(); s.setTitle(`${c.icon} ${q.title}`); G.sheet.live = isH();
   const give = (ans, extra = {}) => {
-    G.game.emit('a', { q: q.id, ans, ...extra, n: `✅ ${q.title}: ${ansLabel({ ...q, ans })}` });
+    G.game.emit('a', { q: q.id, ans, n: `✅ ${q.title}: ${ansLabel({ ...q, ans })}`, ...extra });
     if (isH() && !['veto', 'randomized'].includes(ans)) openSheet(sheetDraw, q); else closeSheet();
   };
   s.body.append(h('p', { class: 'qtext' }, c.ask.replace('___', it.name || '').replace('___', it.name || '')),
@@ -509,10 +528,14 @@ function sheetAnswer(s, q0) {
     const file = h('input', { type: 'file', accept: 'image/*', class: 'hide', onchange: async (e) => { const f = e.target.files[0]; if (!f) return; toast('Uploading…'); try { give('photo', { photo: await uploadPhoto(f, G.game.code) }); } catch (err) { toast('Upload failed: ' + err.message); } } });
     s.body.append(it.help ? h('div', { class: 'suggest none small' }, it.help) : null, file, btn('📷 Take / choose photo', () => file.click(), 'primary block'), isH() ? null : pick('photo', 'Photo received elsewhere'), pick('cannot', 'I cannot answer the question'));
   } else if (c.answers.length) s.body.append(h('div', { class: 'grid2' }, c.answers.map(([v, l]) => pick(v, l, 'dark'))));
+  // With a digital deck these powerups exist only while the card is in the hider's hand, and playing one uses it up.
+  const dig = isH() ? state().hand : null, has = (id) => !dig || dig.hand.includes(id);
+  const spend = (id) => { if (!dig) return; const n = structuredClone(dig); n.hand.splice(n.hand.indexOf(id), 1); saveHand(n); };
   s.body.append(h('div', { class: 'group' }, 'Other'), h('div', { class: 'chips' },
     btn('Null answer', () => give('none'), 'sm'), q.cat !== 'photos' ? btn('Cannot answer', () => give('cannot'), 'sm') : null,
-    btn('🚫 Veto', () => { if (confirm('Play a Veto? The seekers get no answer and you draw no cards.')) give('veto'); }, 'sm'),
-    btn('🎲 Randomize', () => { if (confirm('Play a Randomize? The seekers must ask a random other question from this category.')) give('randomized'); }, 'sm')));
+    has('veto') ? btn('🚫 Veto', () => { if (confirm('Play a Veto? The seekers get no answer and you draw no cards.')) { spend('veto'); give('veto'); } }, 'sm') : null,
+    has('randomize') ? btn('🎲 Randomize', () => { if (confirm('Play a Randomize? The seekers must ask a random other question from this category.')) { spend('randomize'); give('randomized', { n: `🎲 ${q.title}: randomized. Spin for your new question.` }); } }, 'sm') : null));
+  if (dig && !dig.hand.includes('veto') && !dig.hand.includes('randomize')) s.body.append(h('p', { class: 'small muted' }, 'No Veto or Randomize in your hand.'));
 }
 function sheetDraw(s, q) {
   const c = cat(q.cat), times = q.times || 1, chalice = state().active.some((x) => x.curse === 'chalice'); s.setTitle('Draw your cards');
@@ -563,21 +586,26 @@ function cardPic(name) {
 }
 const usePic = (face, name) => cardPic(name).then((src) => { if (src) { face.classList.add('pic'); face.replaceChildren(h('img', { src, alt: '' })); } });
 export function revealCards(ids, caption, done) {
-  const size = G.game.cfg.size, cap = h('div', { class: 'cap' }), hint = h('div', { class: 'hint' }), slot = h('div', {}); let i = -1, busy = false;
-  const root = h('div', { class: 'reveal', onclick: () => next() }, cap, slot, hint); document.body.append(root);
+  const size = G.game.cfg.size, cap = h('div', { class: 'cap' }), hint = h('div', { class: 'hint' }), slot = h('div', {}); let i = -1, busy = false, card = null, up = false;
+  const root = h('div', { class: 'reveal', onclick: () => tap() }, cap, slot, hint); document.body.append(root);
+  const tap = () => { // first tap turns the card over, the next one moves on
+    if (busy) return;
+    if (card && !up) { busy = true; up = true; card.classList.remove('in'); card.classList.add('show'); navigator.vibrate?.(30); hint.textContent = '';
+      setTimeout(() => { busy = false; hint.textContent = i + 1 < ids.length ? 'Tap for the next card' : 'Tap to continue'; }, 1000); return; }
+    next();
+  };
   const next = () => {
-    if (busy) return; const old = slot.firstChild; i++;
+    const old = slot.firstChild; i++;
     if (i >= ids.length) { root.remove(); done?.(); return; }
-    busy = true; if (old) old.classList.add('out');
+    busy = true; up = false; if (old) old.classList.add('out');
     setTimeout(() => {
       const ci = cardInfo(ids[i], size);
       const back = h('div', { class: 'face back' }), front = h('div', { class: 'face front' }); usePic(back, 'back'); usePic(front, ids[i].replace(':', '-'));
-      const card = h('div', { class: 'pcard ' + ci.type }, back, front); front.append( h('div', { class: 'band' }, h('span', {}, ci.type === 'bonus' ? 'Time bonus' : ci.type), h('span', {}, SIZES[size].name)),
+      card = h('div', { class: 'pcard ' + ci.type }, back, front); front.append( h('div', { class: 'band' }, h('span', {}, ci.type === 'bonus' ? 'Time bonus' : ci.type), h('span', {}, SIZES[size].name)),
           h('div', { class: 'art' }, ART[ci.type]), h('div', { class: 'ttl' }, ci.name), h('div', { class: 'txt' }, ci.text), ci.cost ? h('div', { class: 'foot' }, 'Casting cost: ' + ci.cost) : h('div', { class: 'foot' }, ci.type === 'bonus' ? 'Keep it until you are found' : 'Play at any time'));
       slot.replaceChildren(card); cap.textContent = caption + (ids.length > 1 ? ` · ${i + 1} of ${ids.length}` : ''); hint.textContent = '';
       requestAnimationFrame(() => requestAnimationFrame(() => card.classList.add('in')));
-      setTimeout(() => { card.classList.remove('in'); card.classList.add('show'); navigator.vibrate?.(30); }, 560);
-      setTimeout(() => { busy = false; hint.textContent = i + 1 < ids.length ? 'Tap for the next card' : 'Tap to continue'; }, 1500);
+      setTimeout(() => { busy = false; hint.textContent = 'Tap the card to reveal it'; }, 560);
     }, old ? 300 : 0);
   };
   next();
@@ -625,7 +653,7 @@ function sheetLog(s) {
     if (l.k === 'q') { const q = l.q, c = cat(q.cat);
       s.body.append(h('div', { class: 'logitem' + (q.off ? ' off' : ''), style: `--c:${c.color}` }, h('div', { class: 'row' }, h('b', { class: 'grow' }, `${c.icon} ${q.title}`), h('span', { class: 'small muted' }, clockTime(q.ts))),
         h('div', { class: 'ans' }, ansLabel(q), q.off ? ' (ignored on map)' : ''), q.photo ? h('a', { href: q.photo, target: '_blank' }, h('img', { src: q.photo, loading: 'lazy' })) : null,
-        h('div', { class: 'row wrap' }, q.pos ? btn('Map', () => { closeSheet(); G.map.flyTo(q.pos, 13); }, 'sm') : null, btn(q.ans == null ? 'Answer' : 'Correct', () => openSheet(sheetAnswer, q), 'sm'),
+        h('div', { class: 'row wrap' }, q.pos ? btn('Map', () => { closeSheet(); G.map.flyTo(q.pos, 13); }, 'sm') : null, btn(q.ans == null ? 'Answer' : 'Correct', () => openSheet(sheetAnswer, q), 'sm'), q.ans === 'randomized' && !isH() ? btn('🎲 Spin', () => openSheet(sheetSpin, q), 'sm primary') : null,
           btn(q.off ? 'Use again' : 'Ignore', () => G.game.emit('qe', { q: q.id, patch: { off: !q.off } }), 'sm ghost'))));
     } else if (l.k === 'curse') { const cu = curse(l.c.curse) || { name: 'Curse' }; s.body.append(h('div', { class: 'logitem', style: '--c:#7a3ff2' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, '🪄 ' + cu.name), h('span', { class: 'small muted' }, clockTime(l.ts))), l.c.note ? h('div', { class: 'small' }, l.c.note) : null)); }
     else s.body.append(h('div', { class: 'logitem' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, { hiding: '🏃 Hiding period started', seeking: '🔎 Seeking started', found: '🎉 Hider found', pause: '⏸ Paused', resume: '▶️ Resumed', 'eg-ask': '🏁 Seekers requested the end game', 'eg-on': '🏁 End game started', 'eg-no': '🏁 End game refused: not in the zone' }[l.p] || l.p), h('span', { class: 'small muted' }, clockTime(l.ts)))));
