@@ -134,6 +134,7 @@ export const hiderPos = () => G.loc.pos || myStation() || null;
 
 function incoming(events) {
   for (const e of events) if (e.data?.n) { toast(e.data.n, 5000); navigator.vibrate?.([80, 60, 80]); }
+  const cu = events.find((e) => e.type === 'curse' && curse(e.data?.curse)); if (cu && !isH()) revealCards(['c:' + cu.data.curse], 'The hider cast a curse on you!', () => openSheet(sheetCurses));
   const q = events.find((e) => e.type === 'q'); if (q && isH() && !G.sheet) openSheet(sheetAnswer, state().q.get(q.uid));
 }
 
@@ -524,6 +525,7 @@ function sheetCards(s) {
     return;
   }
   if (hd.draw) {
+    const key = hd.draw.cards.join(); if (G.revKey !== key) { G.revKey = key; revealCards(hd.draw.cards, 'You drew'); }
     const sel = new Set(G.sel || []);
     s.body.append(h('div', { class: 'group' }, `You drew ${hd.draw.cards.length}: keep ${hd.draw.keep}`), ...hd.draw.cards.map((id, i) => cardEl(id, size, { sel: sel.has(i), onclick: () => { sel.has(i) ? sel.delete(i) : sel.add(i); G.sel = [...sel]; renderSheet(false); } })),
       btn(`Keep ${sel.size} of ${hd.draw.keep}`, () => { if (sel.size !== hd.draw.keep) return toast(`Select exactly ${hd.draw.keep}`); const n = structuredClone(hd); n.hand.push(...[...sel].map((i) => hd.draw.cards[i])); n.draw = null; G.sel = []; saveHand(n); }, 'primary block'));
@@ -543,9 +545,31 @@ function sheetCards(s) {
     hd.hand.length ? null : h('p', { class: 'muted center' }, 'Your hand is empty.'),
     btn('Reset deck (new round)', () => { if (confirm('Shuffle a fresh deck and empty your hand?')) saveHand({ deck: buildDeck(['tourist']), hand: [], max: 6, draw: null }); }, 'block ghost'));
 }
+// Full-screen reveal: each card comes in face down and flips over. Tap for the next one.
+const ART = { bonus: '⏱️', powerup: '⚡', curse: '🪄' };
+export function revealCards(ids, caption, done) {
+  const size = G.game.cfg.size, cap = h('div', { class: 'cap' }), hint = h('div', { class: 'hint' }), slot = h('div', {}); let i = -1, busy = false;
+  const root = h('div', { class: 'reveal', onclick: () => next() }, cap, slot, hint); document.body.append(root);
+  const next = () => {
+    if (busy) return; const old = slot.firstChild; i++;
+    if (i >= ids.length) { root.remove(); done?.(); return; }
+    busy = true; if (old) old.classList.add('out');
+    setTimeout(() => {
+      const ci = cardInfo(ids[i], size);
+      const card = h('div', { class: 'pcard ' + ci.type }, h('div', { class: 'face back' }, '🧭'),
+        h('div', { class: 'face front' }, h('div', { class: 'band' }, h('span', {}, ci.type === 'bonus' ? 'Time bonus' : ci.type), h('span', {}, SIZES[size].name)),
+          h('div', { class: 'art' }, ART[ci.type]), h('div', { class: 'ttl' }, ci.name), h('div', { class: 'txt' }, ci.text), ci.cost ? h('div', { class: 'foot' }, 'Casting cost: ' + ci.cost) : h('div', { class: 'foot' }, ci.type === 'bonus' ? 'Keep it until you are found' : 'Play at any time')));
+      slot.replaceChildren(card); cap.textContent = caption + (ids.length > 1 ? ` · ${i + 1} of ${ids.length}` : ''); hint.textContent = '';
+      requestAnimationFrame(() => requestAnimationFrame(() => card.classList.add('in')));
+      setTimeout(() => { card.classList.remove('in'); card.classList.add('show'); navigator.vibrate?.(30); }, 560);
+      setTimeout(() => { busy = false; hint.textContent = i + 1 < ids.length ? 'Tap for the next card' : 'Tap to continue'; }, 1500);
+    }, old ? 300 : 0);
+  };
+  next();
+}
 function cardEl(id, size, o = {}) {
   const ci = cardInfo(id, size);
-  return h('div', { class: `cardc ${ci.type}${o.sel ? ' sel' : ''}`, onclick: o.onclick }, h('div', { class: 'row' }, h('b', { class: 'grow' }, ci.name), h('span', { class: 'tag' }, ci.type)), h('div', { class: 'small' }, ci.text), ci.cost ? h('div', { class: 'small muted' }, 'Cost: ' + ci.cost) : null, o.actions ? h('div', { class: 'row' }, o.actions) : null);
+  return h('div', { class: `cardc ${ci.type}${o.sel ? ' sel' : ''}`, onclick: o.onclick }, h('div', { class: 'row' }, h('b', { class: 'grow' }, ci.name), h('button', { class: 'btn sm ghost', onclick: (e) => { e.stopPropagation(); revealCards([id], 'Your card'); } }, '🔍'), h('span', { class: 'tag' }, ci.type)), h('div', { class: 'small' }, ci.text), ci.cost ? h('div', { class: 'small muted' }, 'Cost: ' + ci.cost) : null, o.actions ? h('div', { class: 'row' }, o.actions) : null);
 }
 function sheetCurseList(s) {
   s.setTitle('Cast a curse'); G.sheet.back = () => openSheet(sheetCards); const size = G.game.cfg.size;

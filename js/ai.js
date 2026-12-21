@@ -1,7 +1,7 @@
 // "Test a hiding spot": Claude plays the seeker against a station you picked.
 // The browser referees: it computes every truthful answer with the same code the
 // real game uses and only sends Claude what a seeker would know.
-import { G, h, toast, ctx, openSheet, pickStation, pickOnMap, refresh, ansLabel, hms } from './app.js';
+import { G, h, toast, ctx, openSheet, pickStation, pickOnMap, refresh, ansLabel, hms, revealCards } from './app.js';
 import { cat, item, qTitle, fmtD, buildDeck, cardInfo, curse } from './rules.js';
 import * as geo from './geo.js';
 import { api } from './store.js';
@@ -176,7 +176,7 @@ async function answer(q) {
         for (let i = 0; keep.length < Math.min(c0.keep, drawn.length); i++) if (!keep.includes(i)) keep.push(i);
         a.hand.push(...keep.map((i) => drawn[i]));
         G.game.emit('a', { q: q.id, ans: ev.ans, n: `✅ ${q.title}: ${ansLabel({ ...q, ans: ev.ans })}` });
-        if (String(m.play).startsWith('c:') && a.hand.includes(m.play)) { const cu = curse(m.play.slice(2)); a.hand.splice(a.hand.indexOf(m.play), 1); G.game.emit('curse', { curse: cu.id, note: (m.note || '').slice(0, 300), n: '🪄 ' + cu.name }); toast('🪄 Claude cast ' + cu.name, 6000); }
+        if (String(m.play).startsWith('c:') && a.hand.includes(m.play)) { const cu = curse(m.play.slice(2)); a.hand.splice(a.hand.indexOf(m.play), 1); G.game.emit('curse', { curse: cu.id, note: (m.note || '').slice(0, 300), n: '🪄 ' + cu.name }); revealCards(['c:' + cu.id], 'Claude cast a curse on you!'); }
         while (a.hand.length > 6) { const i = a.hand.findIndex((id) => id === 'tb1'); a.hand.splice(i >= 0 ? i : 0, 1); }
       }
       say(m.say);
