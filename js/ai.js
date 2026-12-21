@@ -88,10 +88,10 @@ async function turn() {
     if (!a.done && a.turns >= MAX_TURNS) { a.done = 'gaveup'; a.log.push({ who: 'ref', text: 'Turn limit reached: Claude did not find you.', cls: 'ok' }); }
     a.messages.push({ role: 'user', content: stateText(a, result) });
     a.err = null; save(a);
-    const p = station(a.pos); if (p) G.map.flyTo(p, Math.min(G.map.map.getZoom(), 12));
+    const p = station(a.pos), hs = station(a.station); if (p && hs) G.map.fit([p, hs], { top: 90, bottom: Math.round(innerHeight * 0.55), left: 40, right: 40 });
   } catch (err) { save({ err: err.message, auto: false }); }
   G.aiBusy = false; refresh();
-  if (st8()?.auto && !st8().done) setTimeout(turn, 600);
+  if (st8()?.auto && !st8().done) setTimeout(turn, 5000); // slow enough to follow on the map
 }
 
 function verdict(a) {
@@ -105,10 +105,10 @@ function verdict(a) {
 
 export function aiSheet(s) {
   if (hiderMode()) return hiderSheet(s);
-  const a = st8(), c = ctx(); s.setTitle('🤖 Claude as seeker'); G.sheet.live = true;
+  const a = st8(), c = ctx(); s.setTitle('🤖 Claude as seeker'); G.sheet.live = true; G.sheet.half = G.sheet.noScrim = !!a; // half height: the map stays visible
   if (!a) {
     const d = G.aiDraft ||= { station: null, start: null, spot: null };
-    const hs = d.station && station(d.station), ss = station(d.start || 'Alexanderplatz') || c.stations[0];
+    const hs = d.station && station(d.station), ss = station(d.start || 'Hauptbahnhof') || c.stations[0];
     s.body.append(h('p', { class: 'small muted' }, 'Pick the station you would hide at. Claude starts somewhere else, asks questions, travels and tries to name your station. No photos, no end game: this only tests how quickly the station itself is found.'),
       h('div', { class: 'card' }, h('div', { class: 'small muted' }, 'Your hiding station'), h('div', { style: 'font-weight:700' }, hs ? `${hs.n} · ${hs.l.join(', ')}` : 'Not chosen'),
         h('div', { class: 'chips' }, h('button', { class: 'btn sm', onclick: () => pickStation('Your hiding station', (x) => { d.station = x.n; d.spot = null; G.map.flyTo(x, 14); openSheet(aiSheet); }) }, 'Choose station'),
@@ -148,6 +148,7 @@ const cardLine = (id, i) => { const ci = cardInfo(id, G.game.cfg.size); return `
 async function hide() {
   if (G.aiBusy) return; G.aiBusy = true; refresh();
   const a = { mode: 'hider', deck: buildDeck(['tourist']), hand: [], messages: [], done: null, err: null, start: G.game.now(), wrong: 0 };
+  const hbf = station('Hauptbahnhof'); if (hbf) { G.loc.setManual(hbf, hbf.n); G.map.flyTo(hbf, 11); } // you start at Hauptbahnhof and travel by tapping stations
   try {
     const me = G.loc.pos && geo.nearestStation(ctx(), G.loc.pos).p;
     const m = await ask(a, `Turn type: hide. The seeker starts ${me ? 'near ' + me.n : 'somewhere in central Berlin'}. Choose your hiding station.`);
@@ -192,7 +193,7 @@ export function aiTick() {
 function hiderSheet(s) {
   const a = st8(), size = G.game.cfg.size; s.setTitle('🤖 Claude is hiding');
   if (!a?.station) {
-    s.body.append(h('p', { class: 'small muted' }, 'Claude picks a station and hides there. You are the seeker: ask questions with the normal Ask button, travel (or set your position by station or pin) and get real answers, cards drawn against you and the occasional curse. Photos are not available in practice games.'),
+    s.body.append(h('p', { class: 'small muted' }, 'Claude picks a station and hides there. You are the seeker and start at Hauptbahnhof. You do not have to move for real: tap any station on the map (or Ask → Travel) to go there. Ask questions with the normal Ask button and get real answers, cards drawn against you and the occasional curse. Photos are not available in practice games.'),
       a?.err ? h('div', { class: 'banner warn' }, h('span', { class: 'small' }, a.err)) : null,
       h('button', { class: 'btn primary block', disabled: !!G.aiBusy, onclick: hide }, G.aiBusy ? 'Claude is choosing a station…' : 'Let Claude hide'));
     return;

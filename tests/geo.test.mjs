@@ -76,3 +76,12 @@ test('rules: 100 card deck, sized text', () => {
   assert.equal(sized('for [30 min/1 h/3 h] now', 'L'), 'for 3 h now');
   assert.equal(CATS.reduce((a, c) => a + c.items.length, 0), 80);
 });
+
+test('thermometer: dividing line is the perpendicular bisector through the midpoint', () => {
+  const from = { la: 52.5251, lo: 13.3694 }, to = { la: 52.5203, lo: 13.3870 }; // Hauptbahnhof -> Friedrichstraße
+  const sh = G.shape({ id: 't', cat: 'thermometer', item: 't1', d: 1000, from, to, pos: to, ans: 'colder' }, ctx);
+  const r = sh.parts[0].rings[0];
+  for (let i = 0; i < 161 * 2; i += 2) { const p = { la: r[i], lo: r[i + 1] }; if (G.dist(p, from) > 25000) continue; assert.ok(Math.abs(G.dist(p, from) - G.dist(p, to)) < 10, 'edge point is equidistant'); }
+  assert.ok(G.inRings({ la: 52.52, lo: 13.30 }, [r]), 'colder keeps the start side (west)');
+  assert.ok(!G.inRings({ la: 52.52, lo: 13.45 }, [r]), 'colder removes the end side (east)');
+});

@@ -46,6 +46,7 @@ export class MapView {
   }
   setup() {
     const m = this.map; this.loadedOnce = true;
+    const at = m.getContainer().querySelector('.maplibregl-ctrl-attrib'); if (at) { at.classList.remove('maplibregl-compact-show'); at.removeAttribute('open'); } // start collapsed: tap the (i) to read it
     for (const l of m.getStyle().layers) if (l.type === 'fill-extrusion') m.removeLayer(l.id); // flat = fast
     const src = (id) => m.addSource(id, { type: 'geojson', data: fc([]) });
     ['hs-area', 'hs-stations', 'hs-pois', 'hs-pins', 'hs-people', 'hs-lines'].forEach(src);
@@ -129,7 +130,7 @@ export class MapView {
       al.globalCompositeOperation = sh.keep ? 'destination-in' : 'destination-out';
       al.drawImage(this.tmp, 0, 0);
     }
-    ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = 'rgba(24,28,44,0.58)'; ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = 'rgba(205,35,45,0.36)'; ctx.fillRect(0, 0, W, H); // red = the hider cannot be here
     ctx.globalCompositeOperation = 'destination-out'; ctx.drawImage(this.allowed, 0, 0);
     ctx.globalCompositeOperation = 'source-over';
   }

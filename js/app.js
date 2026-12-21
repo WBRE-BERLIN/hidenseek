@@ -50,14 +50,16 @@ function viewHome() {
     h('p', { class: 'small muted center' }, 'Map data © OpenStreetMap contributors. Not affiliated with Jet Lag: The Game.')));
 }
 function newGameForm(ai) {
-  const f = { name: ai ? 'Practice' : 'Hide+Seek', size: 'M', types: new Set(['U', 'S', 'R', 'T']), area: 'berlin', role: 's', aimode: 'seeker' };
+  const f = { name: ai ? 'Practice' : 'Hide+Seek', size: 'M', types: new Set(['U', 'S', 'R', 'T']), area: 'berlin', role: 's', aimode: 'seeker', hide: +localStorage.getItem('hs.hide') || 45 };
   const el = h('div', { class: 'col' });
-  const draw = () => el.replaceChildren(
+  const draw = () => el.replaceChildren(...[
     ai ? null : h('label', { class: 'f' }, 'Game name', h('input', { type: 'text', value: f.name, maxlength: 40, oninput: (e) => { f.name = e.target.value; } })),
     ai ? null : h('label', { class: 'f' }, 'Game size', h('div', { class: 'chips' }, Object.entries(SIZES).map(([k, s]) => h('button', { class: 'chip' + (f.size === k ? ' on' : ''), onclick: () => { f.size = k; draw(); } }, s.name)))),
     h('label', { class: 'f' }, 'Transit in play', h('div', { class: 'chips' }, [['U', 'U-Bahn'], ['S', 'S-Bahn'], ['R', 'Regional'], ['T', 'Tram']].map(([k, n]) =>
       h('button', { class: 'chip' + (f.types.has(k) ? ' on' : ''), onclick: () => { f.types.has(k) ? f.types.delete(k) : f.types.add(k); draw(); } }, n)))),
     h('label', { class: 'f' }, 'Play area', h('div', { class: 'chips' }, [['berlin', 'Berlin city limits'], ['region', 'Berlin + surroundings']].map(([k, n]) => h('button', { class: 'chip' + (f.area === k ? ' on' : ''), onclick: () => { f.area = k; draw(); } }, n)))),
+    ai ? null : h('label', { class: 'f' }, 'Hiding time (minutes)', h('div', { class: 'chips' }, [30, 45, 60].map((m) => h('button', { class: 'chip' + (f.hide === m ? ' on' : ''), onclick: () => { f.hide = m; draw(); } }, m + ' min')),
+      h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 600, style: 'width:90px', value: f.hide, oninput: (e) => { f.hide = +e.target.value || 0; } }))),
     ai ? h('label', { class: 'f' }, 'Claude plays', h('div', { class: 'chips' }, [['seeker', '🔎 Seeker (tests my station)'], ['hider', '🙈 Hider (I seek)']].map(([k, n]) => h('button', { class: 'chip' + (f.aimode === k ? ' on' : ''), onclick: () => { f.aimode = k; draw(); } }, n)))) : null,
     ai ? null : h('label', { class: 'f' }, 'I am', h('div', { class: 'chips' }, [['s', '🔎 Seeker'], ['h', '🙈 Hider']].map(([k, n]) => h('button', { class: 'chip' + (f.role === k ? ' on' : ''), onclick: () => { f.role = k; draw(); } }, n)))),
     btn(ai ? 'Start practice game' : 'Create game', async (e) => {
@@ -65,12 +67,14 @@ function newGameForm(ai) {
       e.target.disabled = true;
       try {
         if (ai) { f.role = f.aimode === 'seeker' ? 'h' : 's'; f.name = f.aimode === 'seeker' ? 'Spot test' : 'Claude hides'; }
-        const r = await api('create', { name: f.name, size: f.size, types: [...f.types].join(''), area: f.area, ai, aimode: f.aimode });
+        if (!ai && !(f.hide >= 1)) { e.target.disabled = false; return toast('Enter the hiding time in minutes'); }
+        if (!ai) localStorage.setItem('hs.hide', f.hide);
+        const r = await api('create', { name: f.name, size: f.size, types: [...f.types].join(''), area: f.area, ai, aimode: f.aimode, hide: ai ? 0 : f.hide });
         const mine = f.role === 'h' ? r.hk : r.sk;
         rememberGame({ code: mine, role: f.role, name: r.cfg.name, ts: Date.now(), sk: r.sk, hk: r.hk, ai });
         location.hash = 'g/' + mine;
       } catch (err) { toast('Could not create game: ' + err.message); e.target.disabled = false; }
-    }, 'primary block'));
+    }, 'primary block')].filter(Boolean));
   draw(); return el;
 }
 
@@ -104,7 +108,7 @@ async function viewGame(code) {
   $app.replaceChildren(root);
   G.map = new MapView(document.getElementById('map'), {
     onLongPress: (p) => mapMenu(p),
-    onClick: (p, f) => { if (G.measure) return measureTap(p); if (f?.kind === 'station' || f?.kind === 'poi') toast(f.n); },
+    onClick: (p, f) => { if (G.measure) return measureTap(p); if (f?.kind === 'station' && practiceSeek() && ctx().byName.get(f.n)) return travelTo(ctx().byName.get(f.n)); if (f?.kind === 'station' || f?.kind === 'poi') toast(f.n); },
   });
   G.loc = new Locator(() => { const p = G.loc.pos; game.myPos = p ? { la: p.la, lo: p.lo, acc: p.acc, src: p.src, ts: p.ts } : null; refresh('pos'); });
   G.loc.start();
@@ -112,9 +116,12 @@ async function viewGame(code) {
   game.start(); G.tick = setInterval(() => { drawBar(); drawBanners(); }, 1000);
   refresh();
   const first = G.loc.pos || game.pos[0]; if (first) G.map.flyTo(first, 12);
+  if (practiceSeek()) G.ui.stations = true; // practice: travel by tapping a station
   if (game.cfg.ai) openSheet(aiSheet);
 }
 const isH = () => G.game.role === 'h';
+export const hideMin = () => G.game.cfg.hide || SIZES[G.game.cfg.size].hide;
+const practiceSeek = () => !!G.game.cfg.ai && G.game.cfg.aimode === 'hider';
 const state = () => G.game.state;
 export function ctx() {
   const key = JSON.stringify([G.game.cfg, state().excluded]);
@@ -139,7 +146,7 @@ export function refresh(what) {
   if (what !== 'pos' && what !== 'net') rerenderSheet(); else if (G.sheet?.live) rerenderSheet();
 }
 function clockInfo() {
-  const c = state().clock, now = G.game.now(), hideMs = SIZES[G.game.cfg.size].hide * 60000;
+  const c = state().clock, now = G.game.now(), hideMs = hideMin() * 60000;
   if (!c.hideStart && !c.seekStart) return { label: 'not started', text: '--:--' };
   const seekStart = c.seekStart ?? (now >= c.hideStart + hideMs ? c.hideStart + hideMs : null);
   if (!seekStart) return { label: 'hiding period', text: hms(c.hideStart + hideMs - now), phase: 'hiding' };
@@ -197,6 +204,7 @@ function drawMap() {
   const s = state(), c = ctx(), now = G.game.now(), showMask = !isH() || G.game.local.seekerView || !!G.game.cfg.ai;
   // mask
   const shapes = [];
+  if (showMask && G.game.cfg.area !== 'region') shapes.push(G.areaShape ||= { keep: true, parts: [{ t: 'poly', rings: DATA.berlin }] }); // outside the play area
   if (showMask) for (const q of s.qs) {
     if (!geo.answered(q)) continue;
     const key = q.id + '|' + q.ans; let sh = G.shapeCache.get(key);
@@ -252,7 +260,7 @@ function renderSheet(fresh) {
   sh.fn(api2, sh.arg);
   const el = h('div', { class: 'sheet' + (sh.half ? ' half' : '') }, h('header', {}, sh.back ? h('button', { onclick: sh.back }, '‹') : null, title, h('button', { onclick: closeSheet, title: 'Close' }, '✕')), body);
   if (!fresh) el.style.animation = 'none';
-  G.elOver.replaceChildren(h('div', { class: 'scrim', onclick: closeSheet }), el); body.scrollTop = top;
+  G.elOver.replaceChildren(...(sh.noScrim ? [el] : [h('div', { class: 'scrim', onclick: closeSheet }), el])); body.scrollTop = top;
 }
 
 // ---- position: GPS, pin, station ---------------------------------------------------------
@@ -326,8 +334,15 @@ function askPosDefault() {
   return s ? { la: s.la, lo: s.lo, acc: s.acc, label: `${s.name || 'Seeker'} (${ago(s.ts, G.game.now())})` } : null;
 }
 const timesAsked = (cid, iid, d) => state().qs.filter((q) => q.cat === cid && q.item === iid && (!d || q.d === d) && q.ans !== 'randomized').length;
+// Practice games: no need to move for real. Travel by picking a station.
+export function travelTo(st) {
+  openSheet((s) => { s.setTitle('🚆 ' + st.n); s.body.append(h('p', { class: 'small muted' }, `${st.l.join(' · ')}${G.loc.pos ? ' · ' + fmtD(geo.dist(G.loc.pos, st)) + ' from you' : ''}`),
+    btn('Travel here', () => { G.loc.setManual(st, st.n); closeSheet(); G.map.flyTo(st); toast('You are now at ' + st.n); }, 'primary block')); }, null, { half: true });
+}
 function sheetAsk(s) {
   s.setTitle(isH() ? 'Which question was asked?' : 'Ask a question'); const size = G.game.cfg.size, st = state();
+  if (practiceSeek()) s.body.append(h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', { class: 'small muted' }, 'You are at'), h('div', { style: 'font-weight:700' }, G.loc.pos?.label || posLabel(G.loc.pos))),
+    btn('🚆 Travel…', () => pickStation('Travel to', (x) => { G.loc.setManual(x, x.n); G.map.flyTo(x); openSheet(sheetAsk); }), 'sm primary')), h('div', { class: 'small muted' }, 'Or close this and tap any station on the map.')));
   const blocked = st.active.filter((c) => curse(c.curse)?.blocks);
   if (st.pending.length && !isH()) s.body.append(h('div', { class: 'banner warn' }, h('span', { class: 'small' }, 'A question is still unanswered. You must wait for the answer before asking the next one.')));
   if (blocked.length && !isH()) s.body.append(h('div', { class: 'banner curse' }, h('span', { class: 'small' }, `${curse(blocked[0].curse).name} is active: clear it before asking.`)));
@@ -610,7 +625,7 @@ function sheetPlaces(s, set) {
 function sheetMore(s) {
   const g = G.game, ci = clockInfo(), known = games().find((x) => x.code === g.code) || {}, c = state().clock; s.setTitle('More');
   const phase = (p, label, cls = '') => btn(label, () => { g.emit('phase', { p, t: g.now(), n: label }); }, 'block ' + cls);
-  s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Round'), h('p', { class: 'small muted' }, `${SIZES[g.cfg.size].name} game · hiding period ${SIZES[g.cfg.size].hide} min · hiding zone ${fmtD(ctx().zone)} · clock: ${ci.label} ${ci.text}`),
+  s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Round'), h('p', { class: 'small muted' }, `${SIZES[g.cfg.size].name} game · hiding period ${hideMin()} min · hiding zone ${fmtD(ctx().zone)} · clock: ${ci.label} ${ci.text}`),
     !c.hideStart || c.found ? phase('hiding', '🏃 Start hiding period', 'primary') : null,
     ci.phase === 'hiding' ? phase('seeking', '🔎 Start seeking now') : null,
     ci.phase === 'seeking' ? [phase('found', '🎉 Hider found!', 'ok'), c.pauseAt ? phase('resume', '▶️ Resume') : phase('pause', '⏸ Pause game', 'ghost')] : null));

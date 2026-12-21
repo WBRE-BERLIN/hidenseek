@@ -237,8 +237,11 @@ export function shape(q, ctx) {
   if (q.cat === 'thermometer') {
     const a = toXY(q.from), b = toXY(q.to), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
     let nx = b[0] - a[0], ny = b[1] - a[1]; const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
-    const s = q.ans === 'hotter' ? 1 : -1, B = 500000, ring = [];
-    for (const [x, y] of [[mx - ny * B, my + nx * B], [mx + ny * B, my - nx * B], [mx + ny * B + s * nx * B, my - nx * B + s * ny * B], [mx - ny * B + s * nx * B, my + nx * B + s * ny * B]]) { const p = toLL(x, y); ring.push(p.la, p.lo); }
+    // Half-plane on the hider's side of the perpendicular bisector of start -> end.
+    // The dividing edge gets many points so it stays straight and exactly through the midpoint on the map projection.
+    const s = q.ans === 'hotter' ? 1 : -1, B = 400000, ring = [], add = (x, y) => { const p = toLL(x, y); ring.push(p.la, p.lo); };
+    for (let i = -80; i <= 80; i++) add(mx - ny * B * i / 80, my + nx * B * i / 80);
+    add(mx - ny * B + s * nx * B, my + nx * B + s * ny * B); add(mx + ny * B + s * nx * B, my - nx * B + s * ny * B);
     return { keep: true, parts: [{ t: 'poly', rings: [ring] }] };
   }
   if (auto === 'line') {

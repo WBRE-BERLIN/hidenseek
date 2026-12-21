@@ -125,6 +125,7 @@ if ($a === 'create') {
         'types' => preg_replace('/[^USRT]/', '', str($b['types'] ?? 'USRT', 4)) ?: 'USRT',
         'area' => ($b['area'] ?? '') === 'region' ? 'region' : 'berlin', 'ai' => !empty($b['ai']),
         'aimode' => ($b['aimode'] ?? '') === 'hider' ? 'hider' : 'seeker',
+        'hide' => max(1, min(600, (int) ($b['hide'] ?? 0))) ?: null,
     ];
     for ($i = 0; $i < 5; $i++) {
         try { $sk = code(); $hk = code(); q('INSERT INTO hs_games (sk, hk, cfg, created) VALUES (?, ?, ?, ?)', [$sk, $hk, json_encode($cfg), nowMs()]); out(['sk' => $sk, 'hk' => $hk, 'cfg' => $cfg]); }
