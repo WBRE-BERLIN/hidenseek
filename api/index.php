@@ -180,6 +180,21 @@ if ($a === 'peek') {
     out(['title' => $g['cfg']['name'] ?? 'Hide+Seek', 'body' => 'Something happened in your game.']);
 }
 
+// Sends one push to the caller's own phone and reports what the push service answered.
+if ($a === 'pushtest') {
+    $b = body(); $g = game(str($b['code'] ?? '', 20)); $pid = preg_replace('/[^A-Za-z0-9]/', '', str($b['pid'] ?? '', 24));
+    $s = q('SELECT * FROM hs_subs WHERE game = ? AND pid = ?', [(int) $g['id'], $pid])->fetch();
+    if (!$s) fail('This phone is not registered for notifications in this game yet.');
+    if (!function_exists('curl_init')) fail('The server has no curl extension.', 500);
+    $v = vapid(); if (!$v['pem']) fail('The server could not create its push keys (openssl).', 500);
+    $u = parse_url($s['endpoint']); $jwt = vapidJwt($v['pem'], 'https://' . $u['host'], $CFG['push_subject']);
+    $ch = curl_init($s['endpoint']);
+    curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => '', CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 8,
+        CURLOPT_HTTPHEADER => ['TTL: 900', 'Urgency: high', 'Content-Length: 0', "Authorization: vapid t=$jwt, k={$v['pub']}"]]);
+    $resp = curl_exec($ch); $code = curl_getinfo($ch, CURLINFO_HTTP_CODE); $err = curl_error($ch);
+    out(['status' => $code, 'service' => $u['host'], 'answer' => str((string) $resp, 300), 'error' => $err, 'subject_ok' => (bool) preg_match('#^(mailto:[^@\s]+@[^@\s]+\.[a-z]{2,}|https://)#i', $CFG['push_subject'])]);
+}
+
 if ($a === 'subscribe') {
     $b = body(); $g = game(str($b['code'] ?? '', 20));
     $ep = str($b['endpoint'] ?? '', 700); $pid = preg_replace('/[^A-Za-z0-9]/', '', str($b['pid'] ?? '', 24));

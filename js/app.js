@@ -30,6 +30,7 @@ const linkFor = (code) => location.origin + location.pathname + '#g/' + code;
 let DATA = null;
 const loadData = () => DATA ? Promise.resolve(DATA) : fetch('data/berlin.json').then((r) => r.json()).then((d) => (DATA = d));
 export const G = {}; // current game session
+export const VERSION = '2026-12-21 d';
 
 // ---- home ------------------------------------------------------------------------
 function viewHome() {
@@ -47,7 +48,7 @@ function viewHome() {
       h('button', { class: 'item', onclick: () => { location.hash = 'g/' + g.code; } }, h('span', { class: 'ic' }, g.ai ? '🤖' : g.role === 'h' ? '🙈' : '🔎'),
         h('span', { class: 'grow' }, h('div', { class: 't' }, g.name), h('div', { class: 'small muted' }, `${g.role === 'h' ? 'Hider' : 'Seeker'} · ${g.code} · ${new Date(g.ts).toLocaleDateString()}`)))))) : null,
     h('div', { class: 'card' }, h('h2', {}, '🤖 Practice against Claude'), h('p', { class: 'small muted' }, 'Let Claude seek to test how well your station holds up, or let Claude hide and try the whole app as a seeker: questions, answers, cards and curses.'), newGameForm(true)),
-    h('p', { class: 'small muted center' }, 'Map data © OpenStreetMap contributors. Not affiliated with Jet Lag: The Game.')));
+    h('p', { class: 'small muted center' }, `Version ${VERSION} · Map data © OpenStreetMap contributors. Not affiliated with Jet Lag: The Game.`)));
 }
 function newGameForm(ai) {
   const f = { name: ai ? 'Practice' : 'Hide+Seek', size: 'M', types: new Set(['U', 'S', 'R', 'T']), area: 'berlin', role: 's', aimode: 'seeker', hide: +localStorage.getItem('hs.hide') || 45 };
@@ -113,7 +114,7 @@ async function viewGame(code) {
   G.loc = new Locator(() => { const p = G.loc.pos; game.myPos = p ? { la: p.la, lo: p.lo, acc: p.acc, src: p.src, ts: p.ts } : null; refresh('pos'); });
   G.loc.start();
   game.on((what, fresh) => { if (what === 'incoming') return incoming(fresh); refresh(what); });
-  game.start(); G.tick = setInterval(() => { drawBar(); drawBanners(); }, 1000);
+  autoPush(game); game.start(); G.tick = setInterval(() => { drawBar(); drawBanners(); }, 1000);
   refresh();
   const first = G.loc.pos || game.pos[0]; if (first) G.map.flyTo(first, 12);
   if (practiceSeek()) G.ui.stations = true; // practice: travel by tapping a station
@@ -708,10 +709,11 @@ function sheetMore(s) {
     h('a', { class: 'btn block', href: 'https://www.bvg.de/de/verbindungen/netzplaene-und-linien', target: '_blank', rel: 'noopener' }, '🗺️ BVG network maps (PDF)'),
     h('a', { class: 'btn block', href: 'https://fahrinfo.vbb.de/', target: '_blank', rel: 'noopener' }, '🚆 VBB journey planner'),
     G.elDl = btn('⬇️ Download Berlin map for offline use', async (e) => { e.target.disabled = true; try { const r = await preloadBerlin((d, t) => { e.target.textContent = `Downloading… ${Math.round(d / t * 100)} %`; }); e.target.textContent = `Offline map ready (${r.done - r.failed} tiles)`; } catch { e.target.textContent = 'Download failed: try again on Wi-Fi'; e.target.disabled = false; } }, 'block')));
-  s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Notifications'), h('p', { class: 'small muted' }, 'Get a push when a question, answer or curse arrives. On iPhone: first add the app to your Home Screen (Share → Add to Home Screen), then tap here.'), btn('🔔 Enable notifications', enablePush, 'block')));
+  s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Notifications'), h('p', { class: 'small muted' }, 'Get a push when a question, answer or curse arrives. On iPhone: first add the app to your Home Screen (Share → Add to Home Screen), then tap here.'), btn('🔔 Enable notifications', enablePush, 'block'), btn('Send me a test notification', testPush, 'block ghost')));
   s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Places that count'), h('div', { class: 'chips' }, ['museum', 'library', 'cinema', 'hospital', 'park', 'zoo', 'consulate', 'peak', 'golf', 'theme_park', 'aquarium'].map((k) => btn(k.replace('_', ' '), () => openSheet(sheetPlaces, k, { back: () => openSheet(sheetMore) }), 'sm')))));
   s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Quick rules'), h('ul', { class: 'small', style: 'margin:0;padding-left:18px' }, ['Hider must be at a station when the hiding period ends; the zone is ' + fmtD(ctx().zone) + ' around it.', 'One question at a time. 5 min to answer, photos ' + SIZES[g.cfg.size].photoMin + ' min.', 'Asking a question again costs double, then triple…', 'Hand limit 6. Time bonuses only count if still in hand when found.', 'End game starts when seekers are in the zone and off transit: the hider must stay put.', 'Found = within 2 m and spotted.', 'Google Street View is not allowed.'].map((t) => h('li', {}, t)))));
   if (g.cfg.ai) s.body.append(btn('🤖 Claude panel', () => openSheet(aiSheet), 'block primary'));
+  s.body.append(h('div', { class: 'card' }, h('h2', {}, 'App version'), h('p', { class: 'small muted' }, `Version ${VERSION}`), btn('Check for update and reload', hardUpdate, 'block')));
   s.body.append(btn('Leave this game', () => { if (confirm('Remove this game from this phone?')) { forgetGame(g.code); location.hash = ''; } }, 'block ghost'));
 }
 
@@ -725,8 +727,29 @@ async function enablePush() {
     const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
     await api('subscribe', { code: G.game.code, pid: me.pid, endpoint: sub.endpoint });
     const cache = await caches.open('hs-meta'); await cache.put('game', new Response(JSON.stringify({ code: G.game.code, pid: me.pid })));
-    toast('Notifications are on for this game');
+    toast('Notifications are on');
   } catch (err) { toast('Could not enable notifications: ' + err.message, 6000); }
+}
+// Once allowed on this phone, every game you open is registered automatically.
+async function autoPush(game) {
+  try {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || Notification.permission !== 'granted') return;
+    const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (!sub) return;
+    await api('subscribe', { code: game.code, pid: me.pid, endpoint: sub.endpoint });
+    await (await caches.open('hs-meta')).put('game', new Response(JSON.stringify({ code: game.code, pid: me.pid })));
+  } catch { /* offline: next time */ }
+}
+async function testPush() {
+  try {
+    await autoPush(G.game); const r = await api('pushtest', { code: G.game.code, pid: me.pid });
+    const ok = r.status >= 200 && r.status < 300;
+    alert(ok ? 'The push service accepted the test. Close or background the app now: the notification should arrive within a few seconds.\n\nIf nothing arrives: iPhone Settings → Notifications → this app → allow, and check Focus / Do Not Disturb.'
+      : `The push service refused the test.\n\nService: ${r.service}\nStatus: ${r.status || 'no answer'} ${r.answer || r.error || ''}${r.subject_ok ? '' : '\n\npush_subject in deploy.config.json must be a real address like mailto:name@yourdomain.de. Fix it and deploy again.'}`);
+  } catch (err) { alert('Test failed: ' + err.message + '\n\nTap "Enable notifications" first.'); }
+}
+async function hardUpdate() {
+  try { for (const r of await navigator.serviceWorker.getRegistrations()) await r.update(); for (const k of await caches.keys()) if (k.startsWith('hs-v')) await caches.delete(k); } catch { /* ignore */ }
+  location.reload();
 }
 
 // ---- boot --------------------------------------------------------------------------------------
