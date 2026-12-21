@@ -138,6 +138,20 @@ if ($a === 'create') {
 if ($a === 'sync') {
     $b = body(); $g = game(str($b['code'] ?? '', 20)); $gid = (int) $g['id']; $role = $g['role'];
     $pid = preg_replace('/[^A-Za-z0-9]/', '', str($b['pid'] ?? '', 24)); if ($pid === '') fail('pid missing');
+    // The hider side belongs to the first phone that opens it. Later phones need the hider's OK,
+    // and a phone that has played as seeker in this game can never open it.
+    $hjoined = false;
+    if (empty($g['cfg']['ai'])) {
+        $row = q('SELECT v FROM hs_kv WHERE k = ?', ["hseat:$gid"])->fetch();
+        $seat = ($row ? json_decode($row['v'], true) : null) ?: []; $seat += ['pids' => [], 'open' => false];
+        if ($role === 'h' && !in_array($pid, $seat['pids'], true)) {
+            if (q('SELECT 1 FROM hs_pos WHERE game = ? AND pid = ?', [$gid, $pid])->fetch()) fail('This phone is a seeker in this game, so it cannot open the hider side.', 403);
+            if ($seat['pids'] && !$seat['open']) fail('The hider side of this game is already taken. The hider can add your phone under More.', 403);
+            $seat['pids'][] = $pid; $seat['open'] = false;
+            q('REPLACE INTO hs_kv (k, v) VALUES (?, ?)', ["hseat:$gid", json_encode($seat)]);
+        }
+        $hjoined = (bool) $seat['pids'];
+    }
     $notify = [];
     foreach (array_slice($b['events'] ?? [], 0, 50) as $e) {
         $uid = preg_replace('/[^A-Za-z0-9_-]/', '', str($e['uid'] ?? '', 40)); if ($uid === '') continue;
@@ -164,12 +178,12 @@ if ($a === 'sync') {
     foreach ($pos as &$x) { foreach (['la', 'lo', 'acc'] as $k) $x[$k] = (float) $x[$k]; $x['ts'] = (int) $x['ts']; }
     if ($notify) {
         // answer first, then push (do not make the sender wait for Apple/Google)
-        $resp = json_encode(['role' => $role, 'cfg' => $g['cfg'], 'events' => $rows, 'pos' => $pos, 'now' => nowMs()], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $resp = json_encode(['role' => $role, 'cfg' => $g['cfg'], 'events' => $rows, 'pos' => $pos, 'now' => nowMs(), 'hjoined' => $hjoined], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         header('Content-Length: ' . strlen($resp)); echo $resp;
         if (function_exists('fastcgi_finish_request')) fastcgi_finish_request(); else { @ob_end_flush(); flush(); }
         pushNotify($gid, $pid, array_keys($notify)); exit;
     }
-    out(['role' => $role, 'cfg' => $g['cfg'], 'events' => $rows, 'pos' => $pos, 'now' => nowMs()]);
+    out(['role' => $role, 'cfg' => $g['cfg'], 'events' => $rows, 'pos' => $pos, 'now' => nowMs(), 'hjoined' => $hjoined]);
 }
 
 // Latest thing worth a notification (called by the service worker after a push).
@@ -178,6 +192,15 @@ if ($a === 'peek') {
     $rows = q("SELECT data, pid FROM hs_events WHERE game = ? AND ts > ? AND (vis = 'a' OR vis = ?) ORDER BY id DESC LIMIT 8", [(int) $g['id'], nowMs() - 600000, $g['role']])->fetchAll();
     foreach ($rows as $r) { $d = json_decode($r['data'], true); if ($r['pid'] !== ($b['pid'] ?? '') && !empty($d['n'])) out(['title' => $g['cfg']['name'] ?? 'Hide+Seek', 'body' => str($d['n'], 160)]); }
     out(['title' => $g['cfg']['name'] ?? 'Hide+Seek', 'body' => 'Something happened in your game.']);
+}
+
+// A hider lets exactly one more phone join the hider side.
+if ($a === 'hseat') {
+    $b = body(); $g = game(str($b['code'] ?? '', 20)); $gid = (int) $g['id']; $pid = preg_replace('/[^A-Za-z0-9]/', '', str($b['pid'] ?? '', 24));
+    $row = q('SELECT v FROM hs_kv WHERE k = ?', ["hseat:$gid"])->fetch(); $seat = ($row ? json_decode($row['v'], true) : null) ?: [];
+    if ($g['role'] !== 'h' || !in_array($pid, $seat['pids'] ?? [], true)) fail('Only the hider can do this.', 403);
+    $seat['open'] = true; q('REPLACE INTO hs_kv (k, v) VALUES (?, ?)', ["hseat:$gid", json_encode($seat)]);
+    out(['ok' => true]);
 }
 
 // Sends one push to the caller's own phone and reports what the push service answered.
@@ -223,11 +246,12 @@ if ($a === 'ai') {
     if (empty($g['cfg']['ai'])) fail('Not an AI game');
     if ($CFG['anthropic_key'] === '') fail('No Anthropic API key configured on the server (api/config.php).', 503);
     if (!is_file(__DIR__ . '/vendor/autoload.php')) fail('Anthropic SDK missing: run "composer install" in the api folder.', 503);
-    if ((int) $g['ai_turns'] >= $CFG['ai_max_turns']) fail('AI turn limit for this game reached.', 429);
+    $review = ($b['task'] ?? '') === 'review';
+    if (!$review && (int) $g['ai_turns'] >= $CFG['ai_max_turns']) fail('AI turn limit for this game reached.', 429);
     $world = str($b['world'] ?? '', 120000); $msgs = [];
     foreach (array_slice($b['messages'] ?? [], -120) as $m) {
         if (!in_array($m['role'] ?? '', ['user', 'assistant'], true)) continue;
-        $msgs[] = ['role' => $m['role'], 'content' => str($m['content'] ?? '', 8000)];
+        $msgs[] = ['role' => $m['role'], 'content' => str($m['content'] ?? '', 12000)];
     }
     if (!$msgs || $msgs[0]['role'] !== 'user') fail('Bad conversation');
     q('UPDATE hs_games SET ai_turns = ai_turns + 1 WHERE id = ?', [(int) $g['id']]);
@@ -270,6 +294,23 @@ Put one or two sentences of table talk in "say", in the voice of a competitive b
 TXT;
         $schema = ['type' => 'object', 'additionalProperties' => false, 'required' => ['say', 'station', 'keep', 'play', 'note'],
             'properties' => ['say' => ['type' => 'string'], 'station' => ['type' => 'string'], 'keep' => ['type' => 'array', 'items' => ['type' => 'integer']], 'play' => ['type' => 'string'], 'note' => ['type' => 'string']]];
+    }
+    if ($review) {
+        $system = <<<'TXT'
+You review a hiding station for "Jet Lag: Hide + Seek" (metric edition) on Berlin public transport. A practice game was just played: an AI seeker tried to find the station using radar, thermometer, matching, measuring and tentacles questions. You get the full record of that game plus measured facts about the station.
+
+Write an honest assessment for the player who wants to hide there in a real game, in plain English:
+- "verdict": two or three sentences. How good is this station as a hiding spot, and what decided the practice game?
+- "good": what works in its favour (short points, each one concrete: which question it survives and why).
+- "bad": what gives it away (short points, concrete: which question cut the most stations and why).
+- "photos": the practice game had no photo questions, but a real game does (a tree, the sky, a selfie, the widest street, the tallest structure in sight, a building seen from the station, and in medium games also the tallest building seen from the station, a traced street, two buildings, a restaurant interior, the train platform, a park, a grocery aisle, a place of worship). From what you know about this station and its surroundings, say which photos would be risky there and which are harmless. Say clearly that this part is from general knowledge and was not checked on site.
+- "tips": practical advice for hiding here or nearby: where in the 500 m zone to stand, which answers to prepare for, or a better neighbouring station if this one is weak.
+
+Use only the facts given for anything measurable. Do not invent distances or question results.
+TXT;
+        $schema = ['type' => 'object', 'additionalProperties' => false, 'required' => ['verdict', 'good', 'bad', 'photos', 'tips'],
+            'properties' => ['verdict' => ['type' => 'string'], 'good' => ['type' => 'array', 'items' => ['type' => 'string']], 'bad' => ['type' => 'array', 'items' => ['type' => 'string']],
+                'photos' => ['type' => 'string'], 'tips' => ['type' => 'array', 'items' => ['type' => 'string']]]];
     }
     try {
         $client = new Anthropic\Client(apiKey: $CFG['anthropic_key']);

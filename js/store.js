@@ -48,7 +48,7 @@ export class Game {
     try {
       const sending = this.outbox.slice(0, 50);
       const r = await api('sync', { code: this.code, pid: me.pid, name: me.name, since: this.since, events: sending, pos: this.role === 's' ? this.myPos : null });
-      this.offset = r.now - Date.now(); this.role = r.role; this.cfg = r.cfg;
+      this.offset = r.now - Date.now(); this.role = r.role; this.cfg = r.cfg; this.hjoined = !!r.hjoined;
       const sent = new Set(sending.map((e) => e.uid)); this.outbox = this.outbox.filter((e) => !sent.has(e.uid));
       let fresh = [];
       if (r.events.length) {
@@ -66,6 +66,7 @@ export class Game {
       if (fresh.length) for (const fn of this.listeners) fn('incoming', fresh);
     } catch (err) {
       if (/Unknown game/.test(err.message)) { this.dead = true; this.changed(); }
+      if (/hider side/.test(err.message)) { this.denied = err.message; this.role = null; this.save(); this.changed(); }
       if (this.online) { this.online = false; this.changed('net'); }
     } finally { this.busy = false; if (this.again) { this.again = false; this.sync(); } }
   }

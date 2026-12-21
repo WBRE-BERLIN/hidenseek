@@ -38,7 +38,7 @@ function apply(m, a) {
   if (m.action === 'travel') {
     const to = station(m.station); if (!to) return `There is no station called "${m.station}". Use an exact name from the list.`;
     if (to.n === a.pos) return 'You are already there.';
-    const min = minutesFor(here, to); a.prev = a.pos; a.pos = to.n; a.min += min; say(`🚆 Travels to ${to.n} (${fmtD(geo.dist(here, to))}, ${min} min)`);
+    const min = minutesFor(here, to); a.prev = a.pos; a.pos = to.n; a.min += min; (a.path ||= []).push(to.n); say(`🚆 Travels to ${to.n} (${fmtD(geo.dist(here, to))}, ${min} min)`);
     return `You travelled to ${to.n}. That took ${min} minutes.`;
   }
   if (m.action === 'guess') {
@@ -91,6 +91,7 @@ async function turn() {
     const p = station(a.pos), hs = station(a.station); if (p && hs) G.map.fit([p, hs], { top: 90, bottom: Math.round(innerHeight * 0.55), left: 40, right: 40 });
   } catch (err) { save({ err: err.message, auto: false }); }
   G.aiBusy = false; refresh();
+  if (st8()?.done) { showRoute(); review(); }
   if (st8()?.auto && !st8().done) setTimeout(turn, 5000); // slow enough to follow on the map
 }
 
@@ -103,9 +104,35 @@ function verdict(a) {
   return ['Easy to find', 'This station falls out of the first few questions. Try somewhere less distinctive.'];
 }
 
+// Route Claude took, drawn on the map: numbered stops joined by a line.
+export function aiRoute() {
+  const a = st8(); if (hiderMode() || !a?.path) return { lines: [], pins: [] };
+  const pts = a.path.map(station).filter(Boolean);
+  return { lines: pts.length > 1 ? [{ pts, color: '#f2711c' }] : [], pins: pts.map((p, i) => ({ la: p.la, lo: p.lo, t: `${i + 1} ${p.n}`, color: '#f2711c' })) };
+}
+function showRoute() { const a = st8(), pts = [...(a.path || []).map(station), station(a.station)].filter(Boolean); if (pts.length) G.map.fit(pts, { top: 100, bottom: 120, left: 50, right: 50 }); }
+// After the game: a written assessment of the station from the full record plus measured facts.
+async function review() {
+  const a = st8(); if (!a?.done || a.review || G.revBusy) return; G.revBusy = true; refresh();
+  try {
+    const c = ctx(), st = station(a.station), near = (set, label) => { const l = c.sets[set] || []; if (!l.length) return null; const n = geo.nearest(l, st); return `nearest ${label}: ${n.p.n} (${fmtD(n.d)})`; };
+    const sameLen = c.stations.filter((x) => x.n.length === st.n.length).length, onLines = new Set(c.lines.filter((l) => l.names.includes(st.n)).flatMap((l) => l.names)).size;
+    const facts = [`Station: ${st.n}. Lines: ${st.l.join(', ')}. Bezirk ${geo.adminName(c, 'bezirk', st)}, Ortsteil ${geo.adminName(c, 'ortsteil', st)}.`,
+      `Stations in play: ${c.stations.length}. Stations sharing a line with it: ${onLines}. Stations with the same name length (${st.n.length}): ${sameLen}.`,
+      [near('museum', 'museum'), near('park', 'park'), near('hospital', 'hospital'), near('library', 'library'), near('cinema', 'cinema'), near('zoo', 'zoo'), near('consulate', 'consulate'), near('peak', 'mountain'), near('golf', 'golf course')].filter(Boolean).join('; ') + '.',
+      `Distance to water: ${fmtD(geo.distToLayer(st, c.layers.water))}. To the nearest Bezirk border: ${fmtD(geo.distToLayer(st, c.layers.bezirk))}. To the Berlin city border: ${fmtD(geo.distToLayer(st, c.layers.land))}.`,
+      `Outcome: ${a.done === 'found' ? 'the seeker named the station' : 'the seeker ran out of turns'} after ${a.asked.length} questions, ${a.min} simulated minutes and ${a.wrong} wrong guess(es). Stations still possible at the end: ${possible().length}.`,
+      `Seeker route: ${(a.path || []).join(' -> ')}.`, 'Game record:', ...a.log.map((l) => (l.who === 'claude' ? 'Seeker said: ' : '- ') + l.text)];
+    const r = await api('ai', { code: G.game.code, world: world(), task: 'review', messages: [{ role: 'user', content: facts.join('\n').slice(0, 11500) }] }, { timeout: 150000 });
+    save({ review: r.move, reviewErr: null });
+  } catch (err) { save({ reviewErr: err.message }); }
+  G.revBusy = false; refresh();
+}
+const bullets = (title, list) => list?.length ? [h('div', { class: 'group' }, title), h('ul', { style: 'margin:0;padding-left:20px' }, list.map((t) => h('li', {}, t)))] : [];
+
 export function aiSheet(s) {
   if (hiderMode()) return hiderSheet(s);
-  const a = st8(), c = ctx(); s.setTitle('🤖 Claude as seeker'); G.sheet.live = true; G.sheet.half = G.sheet.noScrim = !!a; // half height: the map stays visible
+  const a = st8(), c = ctx(); s.setTitle('🤖 Claude as seeker'); G.sheet.live = true; G.sheet.half = G.sheet.noScrim = !!a && !a.done; // half height: the map stays visible
   if (!a) {
     const d = G.aiDraft ||= { station: null, start: null, spot: null };
     const hs = d.station && station(d.station), ss = station(d.start || 'Hauptbahnhof') || c.stations[0];
@@ -117,7 +144,7 @@ export function aiSheet(s) {
       h('button', { class: 'btn primary block', onclick: () => {
         if (!hs) return toast('Choose your hiding station first'); if (hs.n === ss.n) return toast('Start and hiding station must differ');
         G.game.emit('hz', { station: hs.n }, 'h');
-        save({ station: hs.n, spot: d.spot, pos: ss.n, prev: null, min: 0, wrong: 0, turns: 0, cards: 0, asked: [], messages: [], log: [], done: null, auto: true, err: null }); turn();
+        save({ station: hs.n, spot: d.spot, pos: ss.n, path: [ss.n], prev: null, min: 0, wrong: 0, turns: 0, cards: 0, asked: [], messages: [], log: [], done: null, auto: true, err: null }); turn();
       } }, 'Start the test'));
     return;
   }
@@ -126,13 +153,22 @@ export function aiSheet(s) {
   if (a.done) { const [t, x] = verdict(a);
     s.body.append(h('div', { class: 'suggest ' + (a.done === 'found' && a.asked.length < 8 ? 'unsure' : '') }, h('div', { class: 'big' }, t), h('div', {}, x),
       h('div', { class: 'small muted' }, `${a.station}: ${a.done === 'found' ? 'found' : 'not found'} after ${a.asked.length} questions, ${a.min} simulated minutes, ${a.wrong} wrong guess(es). You would have kept about ${a.cards} cards.`))); }
+  if (a.done) {
+    const r = a.review;
+    s.body.append(h('button', { class: 'btn block', onclick: () => { G.sheet = null; G.elOver.replaceChildren(); refresh(); showRoute(); } }, '🗺️ Show Claude\'s route on the map'));
+    if (r) s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Claude\'s review of your station'), h('p', {}, r.verdict), ...bullets('What works', r.good), ...bullets('What gives it away', r.bad),
+      r.photos ? [h('div', { class: 'group' }, 'Photo questions (not checked on site)'), h('p', { class: 'small' }, r.photos)] : [], ...bullets('Tips', r.tips)));
+    else if (G.revBusy) s.body.append(h('p', { class: 'muted center' }, 'Claude is writing the review…'));
+    else s.body.append(a.reviewErr ? h('div', { class: 'banner warn' }, h('span', { class: 'small' }, 'Review failed: ' + a.reviewErr)) : null, h('button', { class: 'btn primary block', onclick: review }, 'Write the review'));
+    s.body.append(h('div', { class: 'group' }, 'How the game went'));
+  }
   s.body.append(...a.log.slice(-60).map((l) => h('div', { class: 'msg' + (l.who === 'claude' ? '' : ' me') }, h('div', { class: 'who' }, l.who === 'claude' ? 'Claude' : 'Game'), h('div', {}, l.text))));
   if (a.err) s.body.append(h('div', { class: 'banner warn' }, h('span', { class: 'small' }, a.err)));
   if (G.aiBusy) s.body.append(h('p', { class: 'muted center' }, 'Claude is thinking…'));
   s.body.append(a.done ? null : h('div', { class: 'row' }, h('button', { class: 'btn primary grow', disabled: !!G.aiBusy, onclick: turn }, 'Next move'),
     h('button', { class: 'btn grow', onclick: () => { save({ auto: !a.auto }); if (!a.auto) turn(); } }, a.auto ? '⏸ Pause auto-play' : '▶ Auto-play')),
   a.done ? h('p', { class: 'small muted center' }, 'To test another station, start a new test from the home screen.') : null);
-  setTimeout(() => { s.body.scrollTop = s.body.scrollHeight; }, 0);
+  if (!a.done) setTimeout(() => { s.body.scrollTop = s.body.scrollHeight; }, 0);
 }
 
 // ---- Claude as hider: you seek with the normal game screen ---------------------------
@@ -176,7 +212,7 @@ async function answer(q) {
         for (let i = 0; keep.length < Math.min(c0.keep, drawn.length); i++) if (!keep.includes(i)) keep.push(i);
         a.hand.push(...keep.map((i) => drawn[i]));
         G.game.emit('a', { q: q.id, ans: ev.ans, n: `✅ ${q.title}: ${ansLabel({ ...q, ans: ev.ans })}` });
-        if (String(m.play).startsWith('c:') && a.hand.includes(m.play)) { const cu = curse(m.play.slice(2)); a.hand.splice(a.hand.indexOf(m.play), 1); G.game.emit('curse', { curse: cu.id, note: (m.note || '').slice(0, 300), n: '🪄 ' + cu.name }); revealCards(['c:' + cu.id], 'Claude cast a curse on you!'); }
+        if (String(m.play).startsWith('c:') && a.hand.includes(m.play)) { const cu = curse(m.play.slice(2)); a.hand.splice(a.hand.indexOf(m.play), 1); G.game.emit('curse', { curse: cu.id, note: (m.note || '').slice(0, 300), n: '🪄 You got cursed! Open the app to reveal the card.' }); revealCards(['c:' + cu.id], 'Claude cast a curse on you!'); }
         while (a.hand.length > 6) { const i = a.hand.findIndex((id) => id === 'tb1'); a.hand.splice(i >= 0 ? i : 0, 1); }
       }
       say(m.say);

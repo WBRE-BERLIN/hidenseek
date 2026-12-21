@@ -3,7 +3,7 @@ import { CATS, CURSES, SIZES, cat, item, qTitle, fmtD, sizeOk, sized, curse, car
 import * as geo from './geo.js';
 import { MapView, preloadBerlin } from './mapview.js';
 import { Game, Locator, api, me, saveMe, games, rememberGame, forgetGame, elapsed, uploadPhoto } from './store.js';
-import { aiSheet, aiPeople, aiTick } from './ai.js';
+import { aiSheet, aiPeople, aiTick, aiRoute } from './ai.js';
 
 // ---- tiny DOM helpers ---------------------------------------------------------
 export function h(tag, attrs, ...kids) {
@@ -30,7 +30,7 @@ const linkFor = (code) => location.origin + location.pathname + '#g/' + code;
 let DATA = null;
 const loadData = () => DATA ? Promise.resolve(DATA) : fetch('data/berlin.json').then((r) => r.json()).then((d) => (DATA = d));
 export const G = {}; // current game session
-export const VERSION = '2026-12-21 e';
+export const VERSION = '2026-12-21 f';
 
 // ---- home ------------------------------------------------------------------------
 function viewHome() {
@@ -88,8 +88,8 @@ async function viewGame(code) {
   try { await Promise.all([loadData(), game.role ? null : game.sync()]); } catch { /* handled below */ }
   if (G.game !== game) return;
   if (!game.role) {
-    return $app.replaceChildren(h('div', { class: 'home' }, h('div', { class: 'card' }, h('h2', {}, game.dead ? 'Game not found' : 'No connection'),
-      h('p', { class: 'muted' }, game.dead ? `There is no game with the code ${code}.` : 'Could not reach the server. Check your connection and try again.'),
+    return $app.replaceChildren(h('div', { class: 'home' }, h('div', { class: 'card' }, h('h2', {}, game.denied ? 'Hider side is locked' : game.dead ? 'Game not found' : 'No connection'),
+      h('p', { class: 'muted' }, game.denied || (game.dead ? `There is no game with the code ${code}.` : 'Could not reach the server. Check your connection and try again.')),
       btn('Retry', () => viewGame(code), 'primary'), btn('Back', () => { location.hash = ''; }))));
   }
   const known = games().find((g) => g.code === code) || {};
@@ -144,6 +144,7 @@ function incoming(events) {
 export function refresh(what) {
   if (!G.game?.role) return;
   if (G.game.dead) { toast('This game no longer exists'); location.hash = ''; return; }
+  if (G.game.denied) { toast(G.game.denied, 6000); forgetGame(G.game.code); location.hash = ''; return; }
   drawBar(); drawBanners(); drawNav(); drawMap();
   if (G.game.cfg.ai) aiTick();
   if (what !== 'pos' && what !== 'net') rerenderSheet(); else if (G.sheet?.live) rerenderSheet();
@@ -244,9 +245,12 @@ function drawMap() {
   // stations (hidden unless the player asks for them) and the count chip
   // Which stations are still possible is the hider's knowledge only: seekers get the shaded map, never a count or a list.
   const know = isH(), cand = know ? candidateList() : c.stations, set = new Set(cand);
+  if (!isH() && !practiceSeek()) G.ui.stations = false; // seekers never see the station layer in a real game
   G.map.setStations(G.ui.stations ? c.stations : [], (x) => set.has(x));
   G.map.setPois(G.ui.pois ? c.sets[G.ui.pois] : []);
-  const lines = []; if (G.measure?.a && G.measure.b) lines.push({ pts: [G.measure.a, G.measure.b], t: fmtD(geo.dist(G.measure.a, G.measure.b)), color: '#1a73e8' });
+  if (G.game.cfg.ai) pins.push(...aiRoute().pins);
+  G.map.setPins(pins);
+  const lines = [...(G.game.cfg.ai ? aiRoute().lines : [])]; if (G.measure?.a && G.measure.b) lines.push({ pts: [G.measure.a, G.measure.b], t: fmtD(geo.dist(G.measure.a, G.measure.b)), color: '#1a73e8' });
   G.map.setLines(lines);
   G.elStat.classList.toggle('hide', !know || !!G.measure || !state().qs.length);
   G.elStat.textContent = `🚉 ${cand.length} of ${c.stations.length} stations still fit`;
@@ -631,7 +635,7 @@ function sheetCast(s, a) {
     sp && hp ? h('p', { class: 'small muted' }, `Seekers are ${fmtD(geo.dist(sp, hp))} from you (${ago(sp.ts, G.game.now())}).`) : null,
     note, file, prev, btn(c.photo ? '📷 Add photo (needed for this curse)' : '📷 Add photo', () => file.click(), 'block'),
     btn('Cast curse', () => {
-      G.game.emit('curse', { curse: c.id, note: note.value.trim(), photo, n: '🪄 ' + c.name });
+      G.game.emit('curse', { curse: c.id, note: note.value.trim(), photo, n: '🪄 You got cursed! Open the app to reveal the card.' });
       if (a.handIndex != null && state().hand) { const n = structuredClone(state().hand); n.hand.splice(a.handIndex, 1); saveHand(n); }
       closeSheet(); toast('Curse cast');
     }, 'primary block'));
@@ -677,7 +681,8 @@ function sheetLayers(s) {
   s.body.append(h('div', { class: 'list card', style: 'padding:4px 12px' },
     t('Shade impossible areas', G.ui.mask, () => { G.ui.mask = !G.ui.mask; }),
     isH() ? t('Show what the seekers know', !!G.game.local.seekerView, () => G.game.setLocal({ seekerView: !G.game.local.seekerView }), 'Shades the map from your answers so far') : null,
-    t('Stations', G.ui.stations, () => { G.ui.stations = !G.ui.stations; }, isH() ? 'Green = the seekers cannot rule it out yet.' : 'Off by default so nothing is given away.'),
+    isH() || practiceSeek() ? t('Stations', G.ui.stations, () => { G.ui.stations = !G.ui.stations; }, isH() ? 'Green = the seekers cannot rule it out yet.' : 'Practice game: tap a station to travel there.')
+      : h('div', { class: 'item dim', style: 'opacity:.45' }, h('span', { class: 'grow' }, h('div', { class: 't' }, 'Stations'), h('div', { class: 'small muted' }, 'Hider only: seekers do not get to see the stations.')), h('span', { class: 'tag' }, '🔒')),
     t('Question pins', G.ui.pins, () => { G.ui.pins = !G.ui.pins; })),
   h('div', { class: 'group' }, 'Show places'), h('div', { class: 'chips' }, [['museum', 'Museums'], ['library', 'Libraries'], ['cinema', 'Cinemas'], ['hospital', 'Hospitals'], ['park', 'Parks'], ['zoo', 'Zoos'], ['consulate', 'Consulates'], ['peak', 'Mountains'], ['golf', 'Golf'], ['theme_park', 'Amusement']].map(([k, n]) =>
     h('button', { class: 'chip' + (G.ui.pois === k ? ' on' : ''), onclick: () => { G.ui.pois = G.ui.pois === k ? null : k; G.sheet.keepPois = true; refresh(); } }, n))),
@@ -701,8 +706,11 @@ function sheetMore(s) {
     ci.phase === 'seeking' ? [phase('found', '🎉 Hider found!', 'ok'), c.pauseAt ? phase('resume', '▶️ Resume') : phase('pause', '⏸ Pause game', 'ghost')] : null));
   s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Invite'),
     !isH() || known.sk ? btn('🔎 Share seeker link', () => share(linkFor(known.sk || g.code), 'Join as seeker'), 'block') : null,
-    isH() || known.hk ? btn('🙈 Share hider link', () => share(linkFor(known.hk || g.code), 'Join as hider'), 'block') : h('p', { class: 'small muted' }, 'The hider link is on the phone that created the game.'),
-    h('p', { class: 'small muted' }, `Your code: ${g.code}. Seekers and hider use different links: the hider link never shows the seekers the hider's side.`)));
+    // The hider side opens on one phone only. Seekers can hand the link over once; after that it is locked.
+    isH() ? btn('🙈 Add another hider phone', async () => { try { await api('hseat', { code: g.code, pid: me.pid }); await share(linkFor(g.code), 'Join as hider'); toast('The next phone that opens the link joins your side'); } catch (err) { toast(err.message); } }, 'block')
+      : g.cfg.ai ? null : known.hk && !g.hjoined ? btn('🙈 Invite the hider (works once)', () => share(linkFor(known.hk), 'Join as hider'), 'block')
+      : h('p', { class: 'small muted' }, g.hjoined ? '🔒 The hider has joined. The hider side is locked to their phone and cannot be opened by seekers.' : 'The hider invitation is on the phone that created the game.'),
+    h('p', { class: 'small muted' }, isH() ? 'Only phones you add can open the hider side.' : 'The hider link works for the first phone that opens it. A phone that has played as seeker in this game can never open it.')));
   s.body.append(h('div', { class: 'card' }, h('h2', {}, 'My position'), h('p', { class: 'small muted' }, posLabel(G.loc.pos)), btn('Position settings', () => openSheet(sheetPosition), 'block')));
   if (isH()) s.body.append(h('div', { class: 'card' }, h('h2', {}, 'My hiding zone'), h('p', { class: 'small muted' }, myStation() ? `${myStation().n} · ${myStation().l.join(', ')}` : 'Not set'), btn('Choose station', () => pickStation('Your hiding station', setZone), 'block')));
   s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Maps & network'),
