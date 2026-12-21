@@ -82,7 +82,7 @@ export class Game {
 }
 
 export function fold(events) {
-  const s = { qs: [], q: new Map(), curses: [], chat: [], phases: [], thermo: null, excluded: {}, hz: null, hand: null, log: [] };
+  const s = { qs: [], q: new Map(), curses: [], chat: [], phases: [], thermo: null, excluded: {}, hz: null, hand: null, endgame: null, log: [] };
   for (const e of events) {
     const d = e.data || {};
     switch (e.type) {
@@ -93,7 +93,8 @@ export function fold(events) {
       case 'curse': { const c = { ...d, id: e.uid, ts: e.ts, cleared: false }; s.curses.push(c); s.log.push({ k: 'curse', c, ts: e.ts }); break; }
       case 'cc': { const c = s.curses.find((x) => x.id === d.c); if (c) { c.cleared = true; c.clearedTs = e.ts; } break; }
       case 'chat': s.chat.push({ ...d, id: e.uid, ts: e.ts, role: e.role, pid: e.pid }); break;
-      case 'phase': s.phases.push({ p: d.p, ts: d.t || e.ts }); s.log.push({ k: 'phase', p: d.p, ts: d.t || e.ts, note: d.note }); break;
+      case 'eg': s.endgame = d.p === 'no' ? null : { p: d.p, ts: e.ts }; s.log.push({ k: 'phase', p: 'eg-' + d.p, ts: e.ts }); break;
+      case 'phase': if (d.p === 'hiding') s.endgame = null; s.phases.push({ p: d.p, ts: d.t || e.ts }); s.log.push({ k: 'phase', p: d.p, ts: d.t || e.ts, note: d.note }); break;
       case 'poix': { const l = (s.excluded[d.set] ||= []); const i = l.indexOf(d.name); if (d.off && i < 0) l.push(d.name); if (!d.off && i >= 0) l.splice(i, 1); break; }
       case 'hz': s.hz = d; break;
       case 'hand': s.hand = d; break;

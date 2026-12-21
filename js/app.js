@@ -168,6 +168,14 @@ function drawBanners() {
   if (lq === 'coarse') out.push(h('button', { class: 'banner warn', onclick: () => openSheet(sheetPosition) }, h('span', {}, '⚠️'), h('span', { class: 'grow' }, h('div', { class: 't' }, `Location only accurate to ±${fmtD(G.loc.pos.acc)}`), h('div', { class: 'small' }, 'Tap to fix (Precise Location) or set it by hand.'))));
   else if (lq === 'none' && G.loc.err) out.push(h('button', { class: 'banner warn', onclick: () => openSheet(sheetPosition) }, h('span', {}, '📍'), h('span', { class: 'grow' }, h('div', { class: 't' }, G.loc.err === 'denied' ? 'Location access is off' : 'No GPS signal'), h('div', { class: 'small' }, 'Tap to set your position by station or pin.'))));
   if (!G.game.online) out.push(h('div', { class: 'banner warn' }, h('span', {}, '📡'), h('span', { class: 'grow small' }, `Offline. ${G.game.outbox.length ? G.game.outbox.length + ' change(s) waiting to send.' : 'The map and tools keep working.'}`)));
+  // End game: seekers claim to be in the zone and off transit, the hider confirms, then the hider must stay put.
+  if (s.endgame?.p === 'on') out.push(h('div', { class: 'banner curse', style: 'border-left-color:var(--bad)' }, h('span', {}, '🏁'), h('span', { class: 'grow' }, h('div', { class: 't' }, 'END GAME'), h('div', { class: 'small muted' }, isH() ? 'Stay exactly where you are until you are found.' : 'The hider may not move any more. Find them: within 2 m and spotted.')), h('span', { class: 'cd' }, hms(now - s.endgame.ts))));
+  else if (s.endgame?.p === 'ask') {
+    if (isH()) { const sp = [...G.game.pos].sort((a, b) => b.ts - a.ts)[0], st = myStation(), d = sp && st ? geo.dist(sp, st) : null;
+      out.push(h('div', { class: 'banner warn' }, h('span', {}, '🏁'), h('span', { class: 'grow' }, h('div', { class: 't' }, 'Seekers say they are in your zone and off transit'), h('div', { class: 'small' }, d == null ? 'Check where they are.' : `App: seekers are ${fmtD(d)} from your station (zone ${fmtD(ctx().zone)}). Check by hand!`),
+        h('div', { class: 'row', style: 'margin-top:6px' }, btn('Yes: end game', () => G.game.emit('eg', { p: 'on', n: '🏁 End game! The hider must stay put.' }), 'sm ok'), btn('No, not in my zone', () => G.game.emit('eg', { p: 'no', n: '🏁 Not in the zone yet. Keep seeking.' }), 'sm'))))); }
+    else out.push(h('div', { class: 'banner info' }, h('span', {}, '🏁'), h('span', { class: 'grow' }, h('div', { class: 't' }, 'End game requested'), h('div', { class: 'small muted' }, 'Waiting for the hider to confirm you are in the zone.'))));
+  }
   for (const q of s.pending) {
     const c = cat(q.cat), limit = (q.cat === 'photos' ? SIZES[G.game.cfg.size].photoMin : 5) * 60000, left = q.ts + limit - now;
     out.push(h('button', { class: 'banner', style: `border-left-color:${c.color}`, onclick: () => openSheet(sheetAnswer, q) }, h('span', {}, c.icon),
@@ -620,7 +628,7 @@ function sheetLog(s) {
         h('div', { class: 'row wrap' }, q.pos ? btn('Map', () => { closeSheet(); G.map.flyTo(q.pos, 13); }, 'sm') : null, btn(q.ans == null ? 'Answer' : 'Correct', () => openSheet(sheetAnswer, q), 'sm'),
           btn(q.off ? 'Use again' : 'Ignore', () => G.game.emit('qe', { q: q.id, patch: { off: !q.off } }), 'sm ghost'))));
     } else if (l.k === 'curse') { const cu = curse(l.c.curse) || { name: 'Curse' }; s.body.append(h('div', { class: 'logitem', style: '--c:#7a3ff2' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, '🪄 ' + cu.name), h('span', { class: 'small muted' }, clockTime(l.ts))), l.c.note ? h('div', { class: 'small' }, l.c.note) : null)); }
-    else s.body.append(h('div', { class: 'logitem' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, { hiding: '🏃 Hiding period started', seeking: '🔎 Seeking started', found: '🎉 Hider found', pause: '⏸ Paused', resume: '▶️ Resumed' }[l.p] || l.p), h('span', { class: 'small muted' }, clockTime(l.ts)))));
+    else s.body.append(h('div', { class: 'logitem' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, { hiding: '🏃 Hiding period started', seeking: '🔎 Seeking started', found: '🎉 Hider found', pause: '⏸ Paused', resume: '▶️ Resumed', 'eg-ask': '🏁 Seekers requested the end game', 'eg-on': '🏁 End game started', 'eg-no': '🏁 End game refused: not in the zone' }[l.p] || l.p), h('span', { class: 'small muted' }, clockTime(l.ts)))));
   }
 }
 function sheetChat(s) {
@@ -659,6 +667,8 @@ function sheetMore(s) {
   s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Round'), h('p', { class: 'small muted' }, `${SIZES[g.cfg.size].name} game · hiding period ${hideMin()} min · hiding zone ${fmtD(ctx().zone)} · clock: ${ci.label} ${ci.text}`),
     !c.hideStart || c.found ? phase('hiding', '🏃 Start hiding period', 'primary') : null,
     ci.phase === 'hiding' ? phase('seeking', '🔎 Start seeking now') : null,
+    ci.phase === 'seeking' && !isH() && !state().endgame ? btn('🏁 We are in the zone and off transit: start end game', () => { g.emit('eg', { p: 'ask', n: '🏁 Seekers say they are in your zone and off transit. Confirm the end game.' }); closeSheet(); }, 'block') : null,
+    ci.phase === 'seeking' && isH() && state().endgame?.p !== 'on' ? btn('🏁 Seekers are in my zone: start end game', () => { g.emit('eg', { p: 'on', n: '🏁 End game! The hider must stay put.' }); closeSheet(); }, 'block') : null,
     ci.phase === 'seeking' ? [phase('found', '🎉 Hider found!', 'ok'), c.pauseAt ? phase('resume', '▶️ Resume') : phase('pause', '⏸ Pause game', 'ghost')] : null));
   s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Invite'),
     !isH() || known.sk ? btn('🔎 Share seeker link', () => share(linkFor(known.sk || g.code), 'Join as seeker'), 'block') : null,

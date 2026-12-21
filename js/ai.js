@@ -188,6 +188,7 @@ async function answer(q) {
 // Called on every refresh: answer the oldest open question.
 export function aiTick() {
   const a = st8(); if (!hiderMode() || !a?.station || a.done || G.aiBusy) return;
+  if (G.game.state.endgame?.p === 'ask') { const st = station(a.station), ok = G.loc.pos && geo.dist(G.loc.pos, st) <= ctx().zone; G.game.emit('eg', { p: ok ? 'on' : 'no' }); say(ok ? 'You are in my zone. End game: I am staying put.' : 'You are not in my zone yet.'); return; }
   const q = G.game.state.pending[0]; if (q && a.stuck !== q.id) answer(q);
 }
 function hiderSheet(s) {

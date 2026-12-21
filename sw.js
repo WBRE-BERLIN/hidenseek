@@ -1,5 +1,5 @@
 // Service worker: app shell + map tiles offline, push notifications.
-const V = 'hs-v5';
+const V = 'hs-v6';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/ai.js', 'js/geo.js', 'js/mapview.js', 'js/rules.js', 'js/store.js',
   'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'data/berlin.json', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon.svg'];
 const TILES = 'hs-tiles', TILE_HOST = 'tiles.openfreemap.org';
