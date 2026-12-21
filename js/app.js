@@ -556,7 +556,7 @@ export function revealCards(ids, caption, done) {
     busy = true; if (old) old.classList.add('out');
     setTimeout(() => {
       const ci = cardInfo(ids[i], size);
-      const card = h('div', { class: 'pcard ' + ci.type }, h('div', { class: 'face back' }, '🧭'),
+      const card = h('div', { class: 'pcard ' + ci.type }, h('div', { class: 'face back' }),
         h('div', { class: 'face front' }, h('div', { class: 'band' }, h('span', {}, ci.type === 'bonus' ? 'Time bonus' : ci.type), h('span', {}, SIZES[size].name)),
           h('div', { class: 'art' }, ART[ci.type]), h('div', { class: 'ttl' }, ci.name), h('div', { class: 'txt' }, ci.text), ci.cost ? h('div', { class: 'foot' }, 'Casting cost: ' + ci.cost) : h('div', { class: 'foot' }, ci.type === 'bonus' ? 'Keep it until you are found' : 'Play at any time')));
       slot.replaceChildren(card); cap.textContent = caption + (ids.length > 1 ? ` · ${i + 1} of ${ids.length}` : ''); hint.textContent = '';

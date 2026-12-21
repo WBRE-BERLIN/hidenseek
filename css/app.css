@@ -100,7 +100,7 @@ canvas.mask { position: absolute; left: 0; top: 0; pointer-events: none; }
 .pcard.show { transition: transform .95s cubic-bezier(.3,1.5,.4,1); transform: rotateY(0) scale(1); }
 .pcard.out { transition: transform .3s ease-in, opacity .3s; transform: translateX(-120vw) rotate(-18deg); opacity: 0; }
 .pcard .face { position: absolute; inset: 0; border-radius: 20px; backface-visibility: hidden; -webkit-backface-visibility: hidden; overflow: hidden; box-shadow: 0 18px 50px rgba(0,0,0,.55); }
-.pcard .back { transform: rotateY(180deg); background: #1f2433 repeating-linear-gradient(45deg, rgba(255,255,255,.07) 0 10px, transparent 10px 20px); border: 8px solid #fff; display: flex; align-items: center; justify-content: center; font-size: 64px; }
+.pcard .back { transform: rotateY(180deg); background: #1f2433 url(../icons/icon.svg) center / 62% no-repeat; border: 8px solid #fff; }
 .pcard .front { background: #fffdf8; border: 8px solid #fff; display: flex; flex-direction: column; color: #1c2030; }
 .pcard .band { background: var(--k); color: #fff; padding: 12px 14px 10px; font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; display: flex; justify-content: space-between; }
 .pcard .art { font-size: 58px; text-align: center; padding: 14px 0 4px; line-height: 1; }
