@@ -547,6 +547,13 @@ function sheetCards(s) {
 }
 // Full-screen reveal: each card comes in face down and flips over. Tap for the next one.
 const ART = { bonus: '⏱️', powerup: '⚡', curse: '🪄' };
+// Optional own card pictures: custom/cards/<name>.jpg (or .png / .webp) replaces the drawn card. See README.
+const cardPics = new Map();
+function cardPic(name) {
+  if (!cardPics.has(name)) cardPics.set(name, new Promise((res) => { const ext = ['jpg', 'png', 'webp']; const tryNext = () => { const e = ext.shift(); if (!e) return res(null); const im = new Image(); im.onload = () => res(im.src); im.onerror = tryNext; im.src = `custom/cards/${name}.${e}`; }; tryNext(); }));
+  return cardPics.get(name);
+}
+const usePic = (face, name) => cardPic(name).then((src) => { if (src) { face.classList.add('pic'); face.replaceChildren(h('img', { src, alt: '' })); } });
 export function revealCards(ids, caption, done) {
   const size = G.game.cfg.size, cap = h('div', { class: 'cap' }), hint = h('div', { class: 'hint' }), slot = h('div', {}); let i = -1, busy = false;
   const root = h('div', { class: 'reveal', onclick: () => next() }, cap, slot, hint); document.body.append(root);
@@ -556,9 +563,9 @@ export function revealCards(ids, caption, done) {
     busy = true; if (old) old.classList.add('out');
     setTimeout(() => {
       const ci = cardInfo(ids[i], size);
-      const card = h('div', { class: 'pcard ' + ci.type }, h('div', { class: 'face back' }),
-        h('div', { class: 'face front' }, h('div', { class: 'band' }, h('span', {}, ci.type === 'bonus' ? 'Time bonus' : ci.type), h('span', {}, SIZES[size].name)),
-          h('div', { class: 'art' }, ART[ci.type]), h('div', { class: 'ttl' }, ci.name), h('div', { class: 'txt' }, ci.text), ci.cost ? h('div', { class: 'foot' }, 'Casting cost: ' + ci.cost) : h('div', { class: 'foot' }, ci.type === 'bonus' ? 'Keep it until you are found' : 'Play at any time')));
+      const back = h('div', { class: 'face back' }), front = h('div', { class: 'face front' }); usePic(back, 'back'); usePic(front, ids[i].replace(':', '-'));
+      const card = h('div', { class: 'pcard ' + ci.type }, back, front); front.append( h('div', { class: 'band' }, h('span', {}, ci.type === 'bonus' ? 'Time bonus' : ci.type), h('span', {}, SIZES[size].name)),
+          h('div', { class: 'art' }, ART[ci.type]), h('div', { class: 'ttl' }, ci.name), h('div', { class: 'txt' }, ci.text), ci.cost ? h('div', { class: 'foot' }, 'Casting cost: ' + ci.cost) : h('div', { class: 'foot' }, ci.type === 'bonus' ? 'Keep it until you are found' : 'Play at any time'));
       slot.replaceChildren(card); cap.textContent = caption + (ids.length > 1 ? ` · ${i + 1} of ${ids.length}` : ''); hint.textContent = '';
       requestAnimationFrame(() => requestAnimationFrame(() => card.classList.add('in')));
       setTimeout(() => { card.classList.remove('in'); card.classList.add('show'); navigator.vibrate?.(30); }, 560);

@@ -24,7 +24,7 @@ process.on('exit', () => rmSync(tmp, { recursive: true, force: true }));
 // ---- what goes on the server ---------------------------------------------------
 const walk = (d) => readdirSync(join(root, d)).flatMap((f) => statSync(join(root, d, f)).isDirectory() ? walk(d + '/' + f) : [d + '/' + f]);
 const files = ['index.html', 'manifest.webmanifest', 'sw.js', 'data/berlin.json', 'api/index.php', 'api/.htaccess', 'api/uploads/.htaccess',
-  ...['css', 'js', 'icons', 'vendor'].flatMap(walk)].map((f) => ({ remote: f, local: join(root, f) }));
+  ...['css', 'js', 'icons', 'vendor', 'custom'].filter((d) => existsSync(join(root, d))).flatMap(walk)].map((f) => ({ remote: f, local: join(root, f) }));
 
 // api/config.php is generated from deploy.config.json and only ever exists on the server.
 const php = (v) => "'" + String(v ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";

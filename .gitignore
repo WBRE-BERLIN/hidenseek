@@ -7,3 +7,4 @@ api/uploads/*
 api/vendor/
 deploy.config.json
 .deploy-state.json
+custom/

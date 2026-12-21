@@ -111,3 +111,5 @@ canvas.mask { position: absolute; left: 0; top: 0; pointer-events: none; }
 .pcard.show .front::after { content: ''; position: absolute; inset: 0; background: linear-gradient(115deg, transparent 35%, rgba(255,255,255,.75) 50%, transparent 65%); transform: translateX(-120%); animation: shine .9s .55s ease-out forwards; pointer-events: none; }
 @keyframes shine { to { transform: translateX(120%); } }
 @media (prefers-reduced-motion: reduce) { .pcard, .pcard.in, .pcard.show, .pcard.out { transition: none; } .pcard.show .front::after { animation: none; } }
+.pcard .face.pic { border: 0; padding: 0; background: #1f2433; } .pcard .face.pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pcard .face.pic::after { display: none; }

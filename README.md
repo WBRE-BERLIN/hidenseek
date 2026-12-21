@@ -41,6 +41,14 @@ Needs Node 22+ and `curl` (included in macOS, Windows 10+ and Linux).
 - **Notifications:** on iPhone first use Share → *Add to Home Screen*, open the app from there, then More → Enable notifications.
 - A web app cannot track location while the phone is locked or the app is closed. Seekers' dots update while the app is open; the time of the last update is shown.
 
+## Your own card pictures (optional)
+
+The app draws its own cards. If you would rather see pictures of the cards you own, put photos or scans into a folder `custom/cards/` next to `index.html` and deploy again. The folder is git-ignored, so the pictures stay out of the repository.
+
+- `back.jpg` is the card back.
+- One file per card front, named after the card: `tb1` … `tb5` (time bonuses, smallest to largest), `veto`, `randomize`, `d1d2`, `d2d3`, `expand`, `duplicate`, `move`, and `c-<curse>` for curses, for example `c-zoologist.jpg`. The curse names are the `id` values in `js/rules.js`.
+- `.jpg`, `.png` and `.webp` work. Portrait, about 5:7. Cards without a picture keep the drawn design.
+
 ## Development
 
 ```bash
