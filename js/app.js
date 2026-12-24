@@ -1,9 +1,9 @@
 // Hide+Seek Berlin: UI. Vanilla JS, no build step.
-import { CATS, CURSES, SIZES, cat, item, qTitle, fmtD, sizeOk, sized, curse, cardInfo, buildDeck } from './rules.js';
+import { CATS, CURSES, SIZES, cat, item, qTitle, fmtD, sizeOk, sized, curse, cardInfo, buildDeck, handBonus, seeded } from './rules.js';
 import * as geo from './geo.js';
 import { MapView, preloadBerlin } from './mapview.js';
 import { Game, Locator, api, me, saveMe, games, rememberGame, forgetGame, elapsed, uploadPhoto } from './store.js';
-import { aiSheet, aiPeople, aiTick, aiRoute } from './ai.js';
+import { aiSheet, aiPeople, aiTick, aiRoute, practiceOk, practiceTravel } from './ai.js';
 
 // ---- tiny DOM helpers ---------------------------------------------------------
 export function h(tag, attrs, ...kids) {
@@ -27,10 +27,16 @@ function parseCoords(text) { const m = /(-?\d{1,2}[.,]\d+)[\s,;]+(-?\d{1,3}[.,]\
 async function share(text, title) { try { if (navigator.share) await navigator.share({ title, text }); else { await navigator.clipboard.writeText(text); toast('Copied'); } } catch { /* cancelled */ } }
 const linkFor = (code) => location.origin + location.pathname + '#g/' + code;
 
+// Redrawing a button between finger down and finger up swallows the tap, so redraws wait for the finger to lift.
+let heldAt = 0;
+const held = () => heldAt && Date.now() - heldAt < 1500;
+addEventListener('pointerdown', () => { heldAt = Date.now(); }, true);
+for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, () => setTimeout(() => { heldAt = 0; if (G.late) refresh(); }, 90), true);
+
 let DATA = null;
 const loadData = () => DATA ? Promise.resolve(DATA) : fetch('data/berlin.json').then((r) => r.json()).then((d) => (DATA = d));
 export const G = {}; // current game session
-export const VERSION = '2026-12-21 f';
+export const VERSION = '2026-12-24 a';
 
 // ---- home ------------------------------------------------------------------------
 function viewHome() {
@@ -80,7 +86,7 @@ function newGameForm(ai) {
 }
 
 // ---- game shell ----------------------------------------------------------------------
-function closeGame() { G.game?.stop(); G.loc?.stop(); clearInterval(G.tick); G.map?.map.remove(); for (const k in G) delete G[k]; }
+function closeGame() { G.game?.stop(); G.loc?.stop(); clearInterval(G.tick); G.map?.map.remove(); clearTimeout(G.aiTimer); document.removeEventListener('visibilitychange', G.onVis); document.querySelectorAll('.reveal').forEach((e) => e.remove()); for (const k in G) delete G[k]; }
 async function viewGame(code) {
   closeGame();
   $app.replaceChildren(h('div', { class: 'home' }, h('p', { class: 'muted center' }, 'Loading…')));
@@ -114,7 +120,8 @@ async function viewGame(code) {
   G.loc = new Locator(() => { const p = G.loc.pos; game.myPos = p ? { la: p.la, lo: p.lo, acc: p.acc, src: p.src, ts: p.ts } : null; refresh('pos'); });
   G.loc.start();
   game.on((what, fresh) => { if (what === 'incoming') return incoming(fresh); refresh(what); });
-  autoPush(game); game.start(); G.tick = setInterval(() => { drawBar(); drawBanners(); }, 1000);
+  G.onVis = () => { if (!document.hidden) G.loc?.restart(); }; document.addEventListener('visibilitychange', G.onVis);
+  autoPush(game); game.start(); G.tick = setInterval(() => { if (held()) return; if (G.late) refresh(); drawBar(); drawBanners(); alerts(); if (G.game.role && G.game.cfg.ai) aiTick(); }, 1000);
   refresh();
   const first = G.loc.pos || game.pos[0]; if (first) G.map.flyTo(first, 12);
   if (practiceSeek()) G.ui.stations = true; // practice: travel by tapping a station
@@ -136,13 +143,30 @@ export const hiderPos = () => G.loc.pos || myStation() || null;
 function incoming(events) {
   for (const e of events) if (e.data?.n) { toast(e.data.n, 5000); navigator.vibrate?.([80, 60, 80]); }
   const cu = events.find((e) => e.type === 'curse' && curse(e.data?.curse)); if (cu && !isH()) revealCards(['c:' + cu.data.curse], '🪄 You got cursed!', () => openSheet(sheetCurses));
+  const an = events.filter((e) => e.type === 'a' && !['randomized'].includes(e.data?.ans) && e.role === 'h').pop(); if (an && !cu && !isH() && !G.sheet && !document.querySelector('.pickbar')) showAnswer(an.data.q);
+  if (events.some((e) => e.type === 'phase' && e.data?.p === 'found') && !G.sheet) openSheet(sheetRecap);
   const rz = events.find((e) => e.type === 'a' && e.data?.ans === 'randomized'); if (rz && !isH() && state().q.get(rz.data.q)) openSheet(sheetSpin, state().q.get(rz.data.q));
   const q = events.find((e) => e.type === 'q'); if (q && isH() && !G.sheet) openSheet(sheetAnswer, state().q.get(q.uid));
 }
 
+// Reminders while the app is open. Each one fires once.
+function alerts() {
+  const g = G.game; if (!g.role || g.cfg.ai) return; const done = (G.alerted ||= new Set()), now = g.now(), c = state().clock;
+  const once = (key, text) => { if (done.has(key)) return; done.add(key); toast(text, 7000); navigator.vibrate?.([200, 100, 200]); };
+  if (c.hideStart && !c.seekStart) {
+    const left = c.hideStart + hideMin() * 60000 - now;
+    if (left > 0) G.sawHiding = true;
+    if (left > 240000 && left <= 300000) once('h5' + c.hideStart, '⏱️ 5 minutes of hiding time left');
+    if (left <= 0 && G.sawHiding) once('h0' + c.hideStart, isH() ? '🔎 Hiding time is over: you must be at your station now' : '🔎 Hiding time is over: start seeking!');
+  }
+  if (isH()) for (const q of state().pending) { const left = q.ts + answerLimit(q) - now; if (left > 0 && left <= 60000) once('q' + q.id, `⏱️ 1 minute left to answer: ${q.title}`); }
+}
+const answerLimit = (q) => (q.cat === 'photos' ? SIZES[G.game.cfg.size].photoMin : 5) * 60000;
+
 // ---- refresh: bar, banners, nav, map ---------------------------------------------
 export function refresh(what) {
   if (!G.game?.role) return;
+  if (held()) { G.late = true; return; } G.late = false;
   if (G.game.dead) { toast('This game no longer exists'); location.hash = ''; return; }
   if (G.game.denied) { toast(G.game.denied, 6000); forgetGame(G.game.code); location.hash = ''; return; }
   drawBar(); drawBanners(); drawNav(); drawMap();
@@ -180,13 +204,13 @@ function drawBanners() {
     else out.push(h('div', { class: 'banner info' }, h('span', {}, '🏁'), h('span', { class: 'grow' }, h('div', { class: 't' }, 'End game requested'), h('div', { class: 'small muted' }, 'Waiting for the hider to confirm you are in the zone.'))));
   }
   for (const q of s.pending) {
-    const c = cat(q.cat), limit = (q.cat === 'photos' ? SIZES[G.game.cfg.size].photoMin : 5) * 60000, left = q.ts + limit - now;
-    out.push(h('button', { class: 'banner', style: `border-left-color:${c.color}`, onclick: () => openSheet(sheetAnswer, q) }, h('span', {}, c.icon),
-      h('span', { class: 'grow' }, h('div', { class: 't' }, q.title), h('div', { class: 'small muted' }, isH() ? 'Tap to answer' : 'Waiting for the hider · tap to enter the answer yourself')),
+    const c = cat(q.cat), limit = answerLimit(q), left = q.ts + limit - now;
+    out.push(h('button', { class: 'banner', style: `border-left-color:${c.color}`, onclick: () => practiceSeek() ? openSheet(aiSheet) : openSheet(sheetAnswer, q) }, h('span', {}, c.icon),
+      h('span', { class: 'grow' }, h('div', { class: 't' }, q.title), h('div', { class: 'small muted' }, isH() ? 'Tap to answer' : practiceSeek() ? (G.aiBusy ? '🤖 Claude is thinking…' : 'Claude answers in a moment') : 'Waiting for the hider · tap to enter the answer yourself')),
       h('span', { class: 'cd', style: left < 0 ? 'color:var(--bad)' : '' }, left < 0 ? '+' + hms(-left) : hms(left))));
   }
   if (s.thermo) {
-    const p = isH() ? G.game.pos[0] : G.loc.pos, d = p ? geo.dist(s.thermo.pos, p) : null;
+    const p = isH() ? [...G.game.pos].sort((a, b) => b.ts - a.ts)[0] : G.loc.pos, d = p ? geo.dist(s.thermo.pos, p) : null;
     out.push(h('button', { class: 'banner info', onclick: () => isH() ? toast('The seekers are running a thermometer') : openSheet(sheetThermo) }, h('span', {}, '🌡️'),
       h('span', { class: 'grow' }, h('div', { class: 't' }, `Thermometer ${fmtD(s.thermo.d)} running`), h('div', { class: 'small muted' }, d == null ? 'Started ' + clockTime(s.thermo.ts) : `Travelled ${fmtD(d)} of ${fmtD(s.thermo.d)}`)),
       !isH() && d >= s.thermo.d ? h('span', { class: 'tag ok' }, 'ready') : null));
@@ -263,7 +287,7 @@ const shortTitle = (q) => q.cat === 'radar' || q.cat === 'thermometer' ? `${cat(
 export function openSheet(fn, arg, opts = {}) { G.sheet = { fn, arg, ...opts }; renderSheet(true); drawNav(); }
 export function closeSheet() { if (G.sheet?.onClose) G.sheet.onClose(); G.sheet = null; G.draft = null; G.ui.pois = null; G.elOver.replaceChildren(); drawNav(); drawMap(); }
 function rerenderSheet() {
-  if (!G.sheet) return;
+  if (!G.sheet || G.sheet.fixed) return; // fixed: the sheet holds something unsent (photo, note) or is animating
   const a = document.activeElement; if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && G.elOver.contains(a)) return; // do not steal focus while typing
   renderSheet(false);
 }
@@ -300,7 +324,7 @@ function sheetPosition(s) {
 export function pickStation(title, cb, list) {
   const back = G.sheet;
   openSheet((s) => {
-    s.setTitle(title); const c = ctx(), all = list || c.stations, near = G.loc.pos;
+    s.setTitle(title); G.sheet.fixed = true; const c = ctx(), all = list || c.stations, near = G.loc.pos;
     const out = h('div', { class: 'list' });
     const input = h('input', { type: 'text', placeholder: 'Search station', oninput: () => fill() });
     const fill = () => {
@@ -352,17 +376,17 @@ const timesAsked = (cid, iid, d) => state().qs.filter((q) => q.cat === cid && q.
 // Practice games: no need to move for real. Travel by picking a station.
 export function travelTo(st) {
   openSheet((s) => { s.setTitle('🚆 ' + st.n); s.body.append(h('p', { class: 'small muted' }, `${st.l.join(' · ')}${G.loc.pos ? ' · ' + fmtD(geo.dist(G.loc.pos, st)) + ' from you' : ''}`),
-    btn('Travel here', () => { G.loc.setManual(st, st.n); closeSheet(); G.map.flyTo(st); toast('You are now at ' + st.n); }, 'primary block')); }, null, { half: true });
+    btn('Travel here', () => { practiceTravel(G.loc.pos, st); G.loc.setManual(st, st.n); closeSheet(); G.map.flyTo(st); toast('You are now at ' + st.n); }, 'primary block')); }, null, { half: true });
 }
 function sheetAsk(s) {
   s.setTitle(isH() ? 'Which question was asked?' : 'Ask a question'); const size = G.game.cfg.size, st = state();
   if (practiceSeek()) s.body.append(h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', { class: 'small muted' }, 'You are at'), h('div', { style: 'font-weight:700' }, G.loc.pos?.label || posLabel(G.loc.pos))),
-    btn('🚆 Travel…', () => pickStation('Travel to', (x) => { G.loc.setManual(x, x.n); G.map.flyTo(x); openSheet(sheetAsk); }), 'sm primary')), h('div', { class: 'small muted' }, 'Or close this and tap any station on the map.')));
+    btn('🚆 Travel…', () => pickStation('Travel to', (x) => { practiceTravel(G.loc.pos, x); G.loc.setManual(x, x.n); G.map.flyTo(x); openSheet(sheetAsk); }), 'sm primary')), h('div', { class: 'small muted' }, 'Or close this and tap any station on the map.')));
   const blocked = st.active.filter((c) => curse(c.curse)?.blocks);
   if (st.pending.length && !isH()) s.body.append(h('div', { class: 'banner warn' }, h('span', { class: 'small' }, 'A question is still unanswered. You must wait for the answer before asking the next one.')));
   if (blocked.length && !isH()) s.body.append(h('div', { class: 'banner curse' }, h('span', { class: 'small' }, `${curse(blocked[0].curse).name} is active: clear it before asking.`)));
-  s.body.append(h('div', { class: 'grid2' }, CATS.map((c) => h('button', { class: 'catbtn', style: `--c:${c.color}`, disabled: !sizeOk(c.size, size), onclick: () => openSheet(sheetAskCat, c.id) },
-    h('span', { class: 'ic' }, c.icon), h('b', {}, c.name), h('span', { class: 'small muted' }, sizeOk(c.size, size) ? `Hider draws ${c.draw}, keeps ${c.keep}` : 'Medium/large games only')))));
+  s.body.append(h('div', { class: 'grid2' }, CATS.map((c) => h('button', { class: 'catbtn', style: `--c:${c.color}`, disabled: !sizeOk(c.size, size) || (practiceSeek() && c.id === 'photos'), onclick: () => openSheet(sheetAskCat, c.id) },
+    h('span', { class: 'ic' }, c.icon), h('b', {}, c.name), h('span', { class: 'small muted' }, practiceSeek() && c.id === 'photos' ? 'Not in practice games' : sizeOk(c.size, size) ? `Hider draws ${c.draw}, keeps ${c.keep}` : 'Medium/large games only')))));
   if (st.thermo && !isH()) s.body.append(btn('🌡️ Finish running thermometer', () => openSheet(sheetThermo), 'block'));
 }
 function sheetAskCat(s, cid) {
@@ -370,7 +394,7 @@ function sheetAskCat(s, cid) {
   s.body.append(h('p', { class: 'qtext' }, c.ask), h('p', { class: 'small muted' }, `Cost: hider draws ${c.draw}, keeps ${c.keep}. ${c.min} minutes to answer.`));
   let group = null; const list = h('div', { class: 'list card', style: 'padding:4px 12px' });
   for (const it of c.items) {
-    if (!sizeOk(it.size, size)) continue;
+    if (!sizeOk(it.size, size) || (practiceSeek() && !practiceOk(cid, it))) continue;
     if (it.group && it.group !== group) { group = it.group; list.append(h('div', { class: 'group', style: 'padding:10px 0 4px;border:0' }, group)); }
     const n = timesAsked(cid, it.id, it.choose ? 0 : null);
     list.append(h('button', { class: 'item', onclick: () => startDraft(cid, it.id) }, h('span', { class: 'grow' }, h('div', { class: 't' }, it.name), it.auto === 'manual' ? h('div', { class: 'small muted' }, 'No map support: answer is only logged') : null),
@@ -414,6 +438,7 @@ function sheetDraft(s) {
   const c = cat(d.cat), it = item(d.cat, d.item), cx = ctx(); s.setTitle(`${c.icon} ${it.name}`); G.sheet.back = () => openSheet(sheetAskCat, d.cat);
   const problems = [];
   if (it.help) s.body.append(h('p', { class: 'small muted' }, it.help));
+  if (it.must) s.body.append(mustList(it, 'The hider\'s photo must show'));
   const needsPos = d.cat !== 'photos' && it.auto !== 'manual';
   if (needsPos) { s.body.append(posRow(isH() ? 'Seekers\' position when asking' : 'Asking from', d)); if (!d.pos) problems.push('Set the position first'); }
   if (d.cat === 'thermometer') { s.body.append(posRow('Thermometer start point', d, 'from')); if (!d.from) problems.push('Set the start point'); }
@@ -472,10 +497,12 @@ function sheetThermo(s, itemId) {
 
 // ---- randomize: the app picks the replacement question on a spinning reel -------------------
 function sheetSpin(s, q) {
-  const c = cat(q.cat), size = G.game.cfg.size; s.setTitle('🎲 Randomize');
-  let pool = c.items.filter((it) => sizeOk(it.size, size) && it.id !== q.item && !it.choose && !timesAsked(c.id, it.id));
-  if (!pool.length) pool = c.items.filter((it) => sizeOk(it.size, size) && it.id !== q.item);
-  const ROW = 56, pick = pool[Math.floor(Math.random() * pool.length)], loops = Math.max(3, Math.ceil(36 / pool.length));
+  const c = cat(q.cat), size = G.game.cfg.size; s.setTitle('🎲 Randomize'); G.sheet.fixed = true; const rnd = seeded(q.id);
+  const ok = (it) => sizeOk(it.size, size) && it.id !== q.item && (!practiceSeek() || practiceOk(c.id, it));
+  const before = new Set(state().qs.filter((x) => x.cat === c.id && x.ts <= q.ts && x.ans !== 'randomized').map((x) => x.item)); // asked before this one: the same for everybody, also later
+  let pool = c.items.filter((it) => ok(it) && !it.choose && !before.has(it.id));
+  if (!pool.length) pool = c.items.filter(ok); if (!pool.length) pool = [item(q.cat, q.item)];
+  const ROW = 56, pick = pool[Math.floor(rnd() * pool.length)], loops = Math.max(3, Math.ceil(36 / pool.length));
   const rows = []; for (let i = 0; i < loops; i++) rows.push(...[...pool].sort(() => Math.random() - 0.5)); rows.push(pool[(pool.indexOf(pick) + pool.length - 1) % pool.length], pick, pool[(pool.indexOf(pick) + 1) % pool.length]);
   const strip = h('div', { class: 'strip' }, rows.map((it) => h('div', {}, it.name))), out = h('div', {});
   const go = btn('Spin!', () => {
@@ -504,9 +531,11 @@ function sheetHiderAnswer(s) {
 const setZone = (st) => { G.game.emit('hz', { station: st.n }, 'h'); G.map.flyTo(st, 15); openSheet(sheetHiderAnswer); };
 function sheetAnswer(s, q0) {
   const q = state().q.get(q0.id) || q0, c = cat(q.cat), it = item(q.cat, q.item) || {}, cx = ctx(); s.setTitle(`${c.icon} ${q.title}`); G.sheet.live = isH();
+  const first = q.ans == null, photoQ = q.cat === 'photos' && isH(); if (photoQ) { G.sheet.live = false; G.sheet.fixed = true; if (G.shot?.q !== q.id) G.shot = { q: q.id, ticks: new Set() }; }
   const give = (ans, extra = {}) => {
     G.game.emit('a', { q: q.id, ans, n: `✅ ${q.title}: ${ansLabel({ ...q, ans })}`, ...extra });
-    if (isH() && !['veto', 'randomized'].includes(ans)) openSheet(sheetDraw, q); else closeSheet();
+    if (isH() && first && !['veto', 'randomized'].includes(ans)) openSheet(sheetDraw, q); // a correction does not draw again
+     else closeSheet();
   };
   s.body.append(h('p', { class: 'qtext' }, c.ask.replace('___', it.name || '').replace('___', it.name || '')),
     h('p', { class: 'small muted' }, [q.pos ? `Asked from ${coords(q.pos)}` : null, q.acc > 100 ? `⚠️ seeker position only ±${fmtD(q.acc)}` : null, q.sn ? `seekers' nearest: ${q.sn}` : null, q.sd != null ? `seekers' distance: ${fmtD(q.sd)}` : null, q.times ? `asked ${q.times}× (cost ×${q.times})` : null].filter(Boolean).join(' · ')));
@@ -530,8 +559,17 @@ function sheetAnswer(s, q0) {
     const opts = (geo.evaluate(q, q.pos, null, cx).options || []);
     s.body.append(h('div', { class: 'col' }, opts.map((n) => pick(n, n)), pick('out', 'Not within reach')));
   } else if (q.cat === 'photos') {
-    const file = h('input', { type: 'file', accept: 'image/*', class: 'hide', onchange: async (e) => { const f = e.target.files[0]; if (!f) return; toast('Uploading…'); try { give('photo', { photo: await uploadPhoto(f, G.game.code) }); } catch (err) { toast('Upload failed: ' + err.message); } } });
-    s.body.append(it.help ? h('div', { class: 'suggest none small' }, it.help) : null, file, btn('📷 Take / choose photo', () => file.click(), 'primary block'), isH() ? null : pick('photo', 'Photo received elsewhere'), pick('cannot', 'I cannot answer the question'));
+    if (!photoQ) s.body.append(it.must ? mustList(it, 'The photo must show') : null, pick('photo', 'Photo received elsewhere'), pick('cannot', 'Hider cannot answer'));
+    else {
+      const shot = G.shot, file = h('input', { type: 'file', accept: 'image/*', class: 'hide', onchange: (e) => { const f = e.target.files[0]; if (!f) return; if (shot.url) URL.revokeObjectURL(shot.url); shot.file = f; shot.url = URL.createObjectURL(f); renderSheet(false); } });
+      const send = btn('Send this photo', async () => { send.disabled = true; send.textContent = 'Sending…';
+        try { const photo = await uploadPhoto(shot.file, G.game.code); G.shot = null; give('photo', { photo }); }
+        catch (err) { toast(`Not sent: ${err.message}. The photo is kept, try again when you have signal.`, 6000); send.disabled = false; send.textContent = 'Try again'; } }, 'primary block');
+      s.body.append(shot.url ? h('img', { src: shot.url, style: 'width:100%;max-height:38vh;object-fit:contain;border-radius:12px;background:#1f2433' }) : null,
+        it.must ? mustList(it, shot.url ? 'Check your photo: does it show' : 'What the photo must show', shot.ticks) : null,
+        h('p', { class: 'small muted' }, '👀 Look for station names, street signs, line numbers and shop names in the picture before you send it. The printed rules win if they differ.'),
+        file, shot.url ? send : null, btn(shot.url ? '📷 Take another one' : '📷 Take / choose photo', () => file.click(), shot.url ? 'block' : 'primary block'), pick('cannot', 'I cannot answer the question'));
+    }
   } else if (c.answers.length) s.body.append(h('div', { class: 'grid2' }, c.answers.map(([v, l]) => pick(v, l, 'dark'))));
   // With a digital deck these powerups exist only while the card is in the hider's hand, and playing one uses it up.
   const dig = isH() ? state().hand : null, has = (id) => !dig || dig.hand.includes(id);
@@ -542,16 +580,34 @@ function sheetAnswer(s, q0) {
     has('randomize') ? btn('🎲 Randomize', () => { if (confirm('Play a Randomize? The seekers must ask a random other question from this category.')) { spend('randomize'); give('randomized', { n: `🎲 ${q.title}: randomized. Spin for your new question.` }); } }, 'sm') : null));
   if (dig && !dig.hand.includes('veto') && !dig.hand.includes('randomize')) s.body.append(h('p', { class: 'small muted' }, 'No Veto or Randomize in your hand.'));
 }
-function sheetDraw(s, q) {
-  const c = cat(q.cat), times = q.times || 1, chalice = state().active.some((x) => x.curse === 'chalice'); s.setTitle('Draw your cards');
-  s.body.append(h('div', { class: 'suggest' }, h('div', { class: 'big' }, `Draw ${c.draw + (chalice ? 1 : 0)}, keep ${c.keep}`), times > 1 ? h('div', {}, `${times} separate times (question asked ${times}×).`) : null, chalice ? h('div', { class: 'small' }, 'Includes +1 from the Overflowing Chalice.') : null),
-    state().hand ? btn('Draw from the digital deck', () => { drawCards(c.draw + (chalice ? 1 : 0), c.keep); openSheet(sheetCards); }, 'primary block') : h('p', { class: 'small muted' }, 'Draw from your physical deck. (You can switch to a digital deck under Cards.)'),
+// What a photo has to show, as a list. With ticks the hider can tick the points off.
+function mustList(it, title, ticks) {
+  return h('div', { class: 'card must' }, h('b', {}, title), it.must.map((m, i) => { if (!ticks) return h('div', { class: 'small' }, '• ' + m);
+    const el = h('button', { class: 'tick' + (ticks.has(i) ? ' on' : ''), onclick: () => { ticks.has(i) ? ticks.delete(i) : ticks.add(i); el.classList.toggle('on', ticks.has(i)); } }, m); return el; }));
+}
+// The answer, big, as soon as it arrives.
+export function showAnswer(id, extra) {
+  const q = state().q.get(id); if (!q) return;
+  if (q.ans === 'randomized') return openSheet(sheetSpin, q);
+  openSheet((s) => { const c = cat(q.cat), it = item(q.cat, q.item) || {}; s.setTitle(`${c.icon} ${q.title}`);
+    s.body.append(h('div', { class: 'suggest' + (geo.answered(q) || q.ans === 'photo' ? '' : ' none') }, h('div', { class: 'small muted' }, 'Answer'), h('div', { class: 'big' }, ansLabel(q))),
+      q.photo ? h('a', { href: q.photo, target: '_blank' }, h('img', { src: q.photo, style: 'max-width:100%;border-radius:12px;display:block' })) : null, q.photo && it.must ? mustList(it, 'It must show') : null,
+      extra ? h('p', { class: 'small muted' }, extra) : null, btn('OK', closeSheet, 'primary block')); }, null, { half: !q.photo, noScrim: !q.photo, fixed: true });
+}
+function sheetDraw(s, q0) {
+  const q = state().q.get(q0.id) || q0, late = q.ansTs - q.ts > answerLimit(q);
+  const c = cat(q.cat), times = q.times || 1, chalice = state().chaliceUsed != null && state().chaliceUsed <= 3; s.setTitle('Draw your cards');
+  if (late) s.body.append(h('div', { class: 'banner warn' }, h('span', { class: 'small' }, `Answered after the ${answerLimit(q) / 60000} minute limit. By the rules you draw no cards for this one.`)));
+  s.body.append(h('div', { class: 'suggest' }, h('div', { class: 'big' }, `Draw ${c.draw + (chalice ? 1 : 0)}, keep ${c.keep}`), times > 1 ? h('div', {}, `${times} separate times (question asked ${times}×).`) : null, chalice ? h('div', { class: 'small' }, `Includes +1 from the Overflowing Chalice (question ${state().chaliceUsed} of 3).`) : null),
+    state().hand ? btn('Draw from the digital deck', () => { drawCards(c.draw + (chalice ? 1 : 0), c.keep, times); openSheet(sheetCards); }, 'primary block') : h('p', { class: 'small muted' }, 'Draw from your physical deck. (You can switch to a digital deck under Cards.)'),
     btn('Done', closeSheet, 'block'));
 }
 
 // ---- cards and curses --------------------------------------------------------------------------
 const saveHand = (hd) => G.game.emit('hand', hd, 'h');
-function drawCards(n, keep) { const hd = structuredClone(state().hand); hd.draw = { cards: hd.deck.splice(0, n), keep: Math.min(keep, n) }; saveHand(hd); }
+// again = how many more times to draw afterwards (a repeated question is paid several times).
+function dealInto(hd, n, keep, times = 1) { const cards = hd.deck.splice(0, n); hd.draw = cards.length ? { cards, keep: Math.min(keep, cards.length), n, k: keep, again: times - 1 } : null; G.sel = []; return hd; }
+function drawCards(n, keep, times) { if (!state().hand.deck.length) return toast('The deck is empty'); saveHand(dealInto(structuredClone(state().hand), n, keep, times)); }
 function sheetCards(s) {
   const hd = state().hand, size = G.game.cfg.size; s.setTitle('Cards');
   s.body.append(btn('🪄 Cast a curse…', () => openSheet(sheetCurseList), 'primary block'));
@@ -561,20 +617,20 @@ function sheetCards(s) {
     return;
   }
   if (hd.draw) {
-    const key = hd.draw.cards.join(); if (G.revKey !== key) { G.revKey = key; revealCards(hd.draw.cards, 'You drew'); }
+    const key = hd.draw.cards.join() + hd.deck.length; if (G.revKey !== key) { G.revKey = key; revealCards(hd.draw.cards, 'You drew'); }
     const sel = new Set(G.sel || []);
-    s.body.append(h('div', { class: 'group' }, `You drew ${hd.draw.cards.length}: keep ${hd.draw.keep}`), ...hd.draw.cards.map((id, i) => cardEl(id, size, { sel: sel.has(i), onclick: () => { sel.has(i) ? sel.delete(i) : sel.add(i); G.sel = [...sel]; renderSheet(false); } })),
-      btn(`Keep ${sel.size} of ${hd.draw.keep}`, () => { if (sel.size !== hd.draw.keep) return toast(`Select exactly ${hd.draw.keep}`); const n = structuredClone(hd); n.hand.push(...[...sel].map((i) => hd.draw.cards[i])); n.draw = null; G.sel = []; saveHand(n); }, 'primary block'));
+    s.body.append(h('div', { class: 'group' }, `You drew ${hd.draw.cards.length}: keep ${hd.draw.keep}${hd.draw.again > 0 ? ` · ${hd.draw.again} more draw(s) after this` : ''}`), ...hd.draw.cards.map((id, i) => cardEl(id, size, { sel: sel.has(i), onclick: () => { sel.has(i) ? sel.delete(i) : sel.add(i); G.sel = [...sel]; renderSheet(false); } })),
+      btn(`Keep ${sel.size} of ${hd.draw.keep}`, () => { if (sel.size !== hd.draw.keep) return toast(`Select exactly ${hd.draw.keep}`); const n = structuredClone(hd); n.hand.push(...[...sel].map((i) => hd.draw.cards[i])); if (hd.draw.again > 0) dealInto(n, hd.draw.n, hd.draw.k, hd.draw.again); else { n.draw = null; G.sel = []; } saveHand(n); }, 'primary block'));
     return;
   }
-  const bonus = hd.hand.reduce((a, id) => a + (cardInfo(id, size).min || 0), 0), over = hd.hand.length > hd.max;
+  const bonus = handBonus(hd.hand, size), over = hd.hand.length > hd.max;
   s.body.append(h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, `Hand ${hd.hand.length}/${hd.max}`), h('div', { class: 'small muted' }, `Time bonus in hand: +${bonus} min · ${hd.deck.length} cards left in deck`)), btn('Draw…', () => { const n = +prompt('Draw how many cards?', '1'); if (!n) return; const k = +prompt('Keep how many?', String(n)); drawCards(n, k || n); }, 'sm')),
     over ? h('div', { class: 'banner warn' }, h('span', { class: 'small' }, 'Over the hand limit: play or discard cards now.')) : null,
     ...hd.hand.map((id, i) => { const ci = cardInfo(id, size), rm = () => { const n = structuredClone(hd); n.hand.splice(i, 1); return n; };
       return cardEl(id, size, { actions: [ci.type !== 'bonus' ? btn('Play', () => {
         if (ci.type === 'curse') return openSheet(sheetCast, { id: ci.curse.id, handIndex: i });
-        const n = rm(); if (id === 'expand') { n.max++; n.draw = { cards: n.deck.splice(0, 1), keep: 1 }; }
-        if (id === 'd1d2') n.draw = { cards: n.deck.splice(0, 2), keep: 2 }; if (id === 'd2d3') n.draw = { cards: n.deck.splice(0, 3), keep: 3 };
+        const n = rm(); if (id === 'expand') { n.max++; dealInto(n, 1, 1); }
+        if (id === 'd1d2') dealInto(n, 2, 2); if (id === 'd2d3') dealInto(n, 3, 3);
         if (id === 'move') { n.hand = []; G.game.emit('chat', { text: '🚚 The hider played MOVE and is relocating. Seekers: stay where you are and ask nothing until the move timer is up.' }); }
         saveHand(n); toast(id === 'd1d2' ? 'Now discard 1 other card' : id === 'd2d3' ? 'Now discard 2 other cards' : ci.name + ' played');
       }, 'sm primary') : null, btn('Discard', () => saveHand(rm()), 'sm')] }); }),
@@ -623,10 +679,12 @@ function sheetCurseList(s) {
   s.setTitle('Cast a curse'); G.sheet.back = () => openSheet(sheetCards); const size = G.game.cfg.size;
   const blocking = state().active.find((c) => curse(c.curse)?.blocks);
   if (blocking) s.body.append(h('div', { class: 'banner warn' }, h('span', { class: 'small' }, `${curse(blocking.curse).name} is still blocking the seekers. Only one blocking curse may be active at a time.`)));
-  s.body.append(h('div', { class: 'list card', style: 'padding:4px 12px' }, CURSES.map((c) => h('button', { class: 'item', onclick: () => openSheet(sheetCast, { id: c.id }) }, h('span', { class: 'grow' }, h('div', { class: 't' }, c.name.replace('Curse of the ', '')), h('div', { class: 'small muted' }, 'Cost: ' + sized(c.cost, size))), h('span', { class: 'muted' }, '›')))));
+  const hand = state().hand?.hand, list = hand ? CURSES.filter((c) => hand.includes('c:' + c.id)) : CURSES; // digital deck: only what you really hold
+  if (!list.length) return s.body.append(h('p', { class: 'muted center', style: 'padding:14px' }, 'No curse in your hand. Curses come from the cards you draw after answering a question.'));
+  s.body.append(h('div', { class: 'list card', style: 'padding:4px 12px' }, list.map((c) => h('button', { class: 'item', onclick: () => openSheet(sheetCast, { id: c.id, handIndex: hand ? hand.indexOf('c:' + c.id) : null }) }, h('span', { class: 'grow' }, h('div', { class: 't' }, c.name.replace('Curse of the ', '')), h('div', { class: 'small muted' }, 'Cost: ' + sized(c.cost, size))), h('span', { class: 'muted' }, '›')))));
 }
 function sheetCast(s, a) {
-  const c = curse(a.id), size = G.game.cfg.size, sp = [...G.game.pos].sort((x, y) => y.ts - x.ts)[0], hp = hiderPos(); s.setTitle(c.name); G.sheet.back = () => openSheet(a.handIndex != null ? sheetCards : sheetCurseList);
+  const c = curse(a.id), size = G.game.cfg.size, sp = [...G.game.pos].sort((x, y) => y.ts - x.ts)[0], hp = hiderPos(); s.setTitle(c.name); G.sheet.fixed = true; G.sheet.back = () => openSheet(a.handIndex != null ? sheetCards : sheetCurseList);
   const note = h('textarea', { rows: 2, placeholder: 'Message for the seekers (tower height, bird time, destination…)' });
   let photo = null; const prev = h('div', {});
   const file = h('input', { type: 'file', accept: 'image/*', class: 'hide', onchange: async (e) => { const f = e.target.files[0]; if (!f) return; toast('Uploading…'); try { photo = await uploadPhoto(f, G.game.code); prev.replaceChildren(h('img', { src: photo, style: 'max-width:100%;border-radius:10px' })); } catch (err) { toast('Upload failed: ' + err.message); } } });
@@ -635,9 +693,10 @@ function sheetCast(s, a) {
     sp && hp ? h('p', { class: 'small muted' }, `Seekers are ${fmtD(geo.dist(sp, hp))} from you (${ago(sp.ts, G.game.now())}).`) : null,
     note, file, prev, btn(c.photo ? '📷 Add photo (needed for this curse)' : '📷 Add photo', () => file.click(), 'block'),
     btn('Cast curse', () => {
+      const bl = c.blocks && state().active.find((x) => curse(x.curse)?.blocks); if (bl && !confirm(`${curse(bl.curse).name} is still blocking the seekers. Only one blocking curse may be active. Cast anyway?`)) return;
       G.game.emit('curse', { curse: c.id, note: note.value.trim(), photo, n: '🪄 You got cursed! Open the app to reveal the card.' });
       if (a.handIndex != null && state().hand) { const n = structuredClone(state().hand); n.hand.splice(a.handIndex, 1); saveHand(n); }
-      closeSheet(); toast('Curse cast');
+      closeSheet(); toast(`Curse cast. Cost: ${sized(c.cost, size)}`, 5000);
     }, 'primary block'));
 }
 function sheetCurses(s) {
@@ -661,6 +720,7 @@ function sheetLog(s) {
         h('div', { class: 'row wrap' }, q.pos ? btn('Map', () => { closeSheet(); G.map.flyTo(q.pos, 13); }, 'sm') : null, btn(q.ans == null ? 'Answer' : 'Correct', () => openSheet(sheetAnswer, q), 'sm'), q.ans === 'randomized' && !isH() ? btn('🎲 Spin', () => openSheet(sheetSpin, q), 'sm primary') : null,
           btn(q.off ? 'Use again' : 'Ignore', () => G.game.emit('qe', { q: q.id, patch: { off: !q.off } }), 'sm ghost'))));
     } else if (l.k === 'curse') { const cu = curse(l.c.curse) || { name: 'Curse' }; s.body.append(h('div', { class: 'logitem', style: '--c:#7a3ff2' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, '🪄 ' + cu.name), h('span', { class: 'small muted' }, clockTime(l.ts))), l.c.note ? h('div', { class: 'small' }, l.c.note) : null)); }
+    else if (l.k === 'cards') s.body.append(h('div', { class: 'logitem' }, h('div', { class: 'row' }, h('span', { class: 'grow small' }, l.text), h('span', { class: 'small muted' }, clockTime(l.ts)))));
     else s.body.append(h('div', { class: 'logitem' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, { hiding: '🏃 Hiding period started', seeking: '🔎 Seeking started', found: '🎉 Hider found', pause: '⏸ Paused', resume: '▶️ Resumed', 'eg-ask': '🏁 Seekers requested the end game', 'eg-on': '🏁 End game started', 'eg-no': '🏁 End game refused: not in the zone' }[l.p] || l.p), h('span', { class: 'small muted' }, clockTime(l.ts)))));
   }
 }
@@ -668,8 +728,8 @@ function sheetChat(s) {
   const st = state(); s.setTitle('Chat & photos');
   if (st.chat.length) G.game.local.chatSeen = st.chat[st.chat.length - 1].ts, G.game.save();
   const list = h('div', { class: 'col' }, st.chat.map((m) => h('div', { class: 'msg' + (m.pid === me.pid ? ' me' : '') }, h('div', { class: 'who' }, `${m.from || (m.role === 'h' ? 'Hider' : 'Seeker')} · ${clockTime(m.ts)}`), m.text ? h('div', {}, m.text) : null, m.photo ? h('a', { href: m.photo, target: '_blank' }, h('img', { src: m.photo, loading: 'lazy' })) : null)));
-  const input = h('input', { type: 'text', placeholder: 'Message', onkeydown: (e) => { if (e.key === 'Enter') send(); } });
-  const send = (photo) => { const text = input.value.trim(); if (!text && !photo) return; input.value = ''; G.game.emit('chat', { text, photo, from: me.name || (isH() ? 'Hider' : 'Seeker'), n: `✉️ ${me.name || 'Message'}: ${photo ? 'sent a photo' : text.slice(0, 80)}` }); };
+  const input = h('input', { type: 'text', placeholder: 'Message', value: G.chatText || '', oninput: (e) => { G.chatText = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') send(); } });
+  const send = (photo) => { const text = input.value.trim(); if (!text && !photo) return; input.value = G.chatText = ''; G.game.emit('chat', { text, photo, from: me.name || (isH() ? 'Hider' : 'Seeker'), n: `✉️ ${me.name || 'Message'}: ${photo ? 'sent a photo' : text.slice(0, 80)}` }); };
   const file = h('input', { type: 'file', accept: 'image/*', class: 'hide', onchange: async (e) => { const f = e.target.files[0]; if (!f) return; toast('Uploading…'); try { send(await uploadPhoto(f, G.game.code)); } catch (err) { toast('Upload failed: ' + err.message); } } });
   s.body.append(st.chat.length ? list : h('p', { class: 'muted center', style: 'padding:14px' }, 'No messages yet. Photos and evidence go here too.'), file, h('div', { class: 'row' }, btn('📷', () => file.click()), h('div', { class: 'grow' }, input), btn('Send', () => send(), 'primary')));
   setTimeout(() => { s.body.scrollTop = s.body.scrollHeight; }, 0);
@@ -695,15 +755,27 @@ function sheetPlaces(s, set) {
     h('div', { class: 'list card', style: 'padding:4px 12px' }, all.map((p) => { const off = ex.includes(p.n);
       return h('button', { class: 'item' + (off ? ' dim' : ''), onclick: () => G.game.emit('poix', { set, name: p.n, off: !off }) }, h('span', { class: 'grow t' }, p.n), h('span', { class: 'tag ' + (off ? 'bad' : 'ok') }, off ? 'off' : 'counts')); })));
 }
+// Result of the round.
+function sheetRecap(s) {
+  const st = state(), size = G.game.cfg.size, cl = st.clock, start = cl.seekStart ?? (cl.hideStart ? cl.hideStart + hideMin() * 60000 : null), ms = elapsed({ ...cl, seekStart: start }, G.game.now());
+  s.setTitle('🎉 Result'); const bonus = isH() && st.hand ? handBonus(st.hand.hand, size) : 0, n = {}; for (const q of st.qs) n[q.cat] = (n[q.cat] || 0) + 1;
+  const parts = Object.entries(n).map(([k, v]) => `${cat(k).icon} ${v}`).join('  ');
+  const text = [`${G.game.cfg.name}: hidden for ${hms(ms)}`, bonus ? `+ ${bonus} min time bonus = ${hms(ms + bonus * 60000)}` : null, `${st.qs.length} questions ${parts}`, `${st.curses.length} curses`].filter(Boolean).join('\n');
+  s.body.append(h('div', { class: 'suggest' }, h('div', { class: 'small muted' }, 'Hidden for'), h('div', { class: 'big' }, hms(ms)), bonus ? h('div', {}, `+ ${bonus} min from your hand = `, h('b', {}, hms(ms + bonus * 60000))) : null),
+    h('p', {}, `${st.qs.length} questions  ${parts}`), h('p', {}, `🪄 ${st.curses.length} curses`),
+    isH() && !st.hand ? h('p', { class: 'small muted' }, 'Add the time bonus cards from your physical hand.') : !isH() ? h('p', { class: 'small muted' }, 'The hider adds the time bonus cards still in hand.') : null,
+    btn('Send result to the chat', () => { G.game.emit('chat', { text: '🎉 ' + text, from: me.name || (isH() ? 'Hider' : 'Seeker'), n: '🎉 Result of the round' }); closeSheet(); toast('Sent'); }, 'primary block'), btn('Share…', () => share(text), 'block'));
+}
 function sheetMore(s) {
   const g = G.game, ci = clockInfo(), known = games().find((x) => x.code === g.code) || {}, c = state().clock; s.setTitle('More');
   const phase = (p, label, cls = '') => btn(label, () => { g.emit('phase', { p, t: g.now(), n: label }); }, 'block ' + cls);
   s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Round'), h('p', { class: 'small muted' }, `${SIZES[g.cfg.size].name} game · hiding period ${hideMin()} min · hiding zone ${fmtD(ctx().zone)} · clock: ${ci.label} ${ci.text}`),
-    !c.hideStart || c.found ? phase('hiding', '🏃 Start hiding period', 'primary') : null,
+    !c.hideStart && !c.found ? phase('hiding', '🏃 Start hiding period', 'primary') : null,
+    c.found ? [btn('🎉 Show the result', () => openSheet(sheetRecap), 'block primary'), g.cfg.ai ? null : btn('🏃 Start the next round', () => { if (confirm('Start a new round with the same hider? Questions, curses and the shaded map start fresh. The log is kept.')) g.emit('phase', { p: 'hiding', t: g.now(), n: '🏃 New round: hiding period started' }); }, 'block')] : null,
     ci.phase === 'hiding' ? phase('seeking', '🔎 Start seeking now') : null,
     ci.phase === 'seeking' && !isH() && !state().endgame ? btn('🏁 We are in the zone and off transit: start end game', () => { g.emit('eg', { p: 'ask', n: '🏁 Seekers say they are in your zone and off transit. Confirm the end game.' }); closeSheet(); }, 'block') : null,
     ci.phase === 'seeking' && isH() && state().endgame?.p !== 'on' ? btn('🏁 Seekers are in my zone: start end game', () => { g.emit('eg', { p: 'on', n: '🏁 End game! The hider must stay put.' }); closeSheet(); }, 'block') : null,
-    ci.phase === 'seeking' ? [phase('found', '🎉 Hider found!', 'ok'), c.pauseAt ? phase('resume', '▶️ Resume') : phase('pause', '⏸ Pause game', 'ghost')] : null));
+    ci.phase === 'seeking' ? [g.cfg.ai ? null : btn('🎉 Hider found!', () => { if (!confirm('Stop the clock: the hider was found?')) return; g.emit('phase', { p: 'found', t: g.now(), n: '🎉 Hider found!' }); openSheet(sheetRecap); }, 'block ok'), c.pauseAt ? phase('resume', '▶️ Resume') : phase('pause', '⏸ Pause game', 'ghost')] : null));
   s.body.append(h('div', { class: 'card' }, h('h2', {}, 'Invite'),
     !isH() || known.sk ? btn('🔎 Share seeker link', () => share(linkFor(known.sk || g.code), 'Join as seeker'), 'block') : null,
     // The hider side opens on one phone only. Seekers can hand the link over once; after that it is locked.
@@ -765,5 +837,8 @@ async function hardUpdate() {
 // ---- boot --------------------------------------------------------------------------------------
 function route() { const m = /^#g\/([A-Za-z0-9]+)/.exec(location.hash); if (m) viewGame(m[1].toUpperCase()); else viewHome(); }
 window.addEventListener('hashchange', route);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.open && location.hash !== e.data.open) location.hash = e.data.open; }); // tapped a notification
+}
 route();

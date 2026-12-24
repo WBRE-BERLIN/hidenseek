@@ -7,7 +7,8 @@ $CFG = [
     'db' => null,            // ['dsn' => 'mysql:host=localhost;dbname=...;charset=utf8mb4', 'user' => '', 'pass' => '']
     'anthropic_key' => '',   // for "Test my hiding spot" (Claude plays the seeker)
     'ai_model' => 'claude-opus-5-5',
-    'ai_max_turns' => 80,    // per game
+    'ai_max_turns' => 150,   // per game
+    'ai_max_per_day' => 600, // all games together: protects your API budget, the site is public
     'push_subject' => 'mailto:admin@example.com',
     'max_upload_mb' => 12,
 ];
@@ -248,13 +249,18 @@ if ($a === 'ai') {
     if (!is_file(__DIR__ . '/vendor/autoload.php')) fail('Anthropic SDK missing: run "composer install" in the api folder.', 503);
     $review = ($b['task'] ?? '') === 'review';
     if (!$review && (int) $g['ai_turns'] >= $CFG['ai_max_turns']) fail('AI turn limit for this game reached.', 429);
+    $day = 'ai:' . gmdate('Y-m-d'); $used = (int) (q('SELECT v FROM hs_kv WHERE k = ?', [$day])->fetch()['v'] ?? 0);
+    if ($used >= $CFG['ai_max_per_day']) fail('Daily Claude limit of this server reached. It resets at midnight UTC.', 429);
     $world = str($b['world'] ?? '', 120000); $msgs = [];
     foreach (array_slice($b['messages'] ?? [], -120) as $m) {
         if (!in_array($m['role'] ?? '', ['user', 'assistant'], true)) continue;
         $msgs[] = ['role' => $m['role'], 'content' => str($m['content'] ?? '', 12000)];
     }
+    while ($msgs && $msgs[0]['role'] !== 'user') array_shift($msgs);
     if (!$msgs || $msgs[0]['role'] !== 'user') fail('Bad conversation');
     q('UPDATE hs_games SET ai_turns = ai_turns + 1 WHERE id = ?', [(int) $g['id']]);
+    q('REPLACE INTO hs_kv (k, v) VALUES (?, ?)', [$day, (string) ($used + 1)]);
+    $hiding = ($g['cfg']['aimode'] ?? 'seeker') === 'hider'; @set_time_limit(180);
     require __DIR__ . '/vendor/autoload.php';
     $system = <<<'TXT'
 You are the seeker in "Jet Lag: Hide + Seek" (metric edition), played on Berlin public transport. A human hider has picked a station and is somewhere inside a 500 m hiding zone around it. Your job is to work out which station it is. This is a practice run that tests how well the hiding spot holds up, so play to win: find the station with as few questions and as little travel time as you can.
@@ -282,13 +288,17 @@ TXT;
             'category' => ['type' => 'string', 'enum' => ['', 'radar', 'thermometer', 'matching', 'measuring', 'tentacles']],
             'question' => ['type' => 'string'], 'radius_m' => ['type' => 'integer'], 'line' => ['type' => 'string'], 'station' => ['type' => 'string'],
         ]];
-    if (($g['cfg']['aimode'] ?? 'seeker') === 'hider') {
+    if ($hiding) {
         $system = <<<'TXT'
 You are the hider in "Jet Lag: Hide + Seek" (metric edition), played on Berlin public transport, in a practice game against one human seeker. Play to win: stay hidden as long as you can.
 
 Turn types, told to you in each message:
 - "hide": choose your hiding station. Set "station" to an exact name from the station list. Pick somewhere that survives the usual questions (radar, thermometer, matching Bezirk/Ortsteil/line, measuring, tentacles): not a famous hub, not at the edge of the map, ideally among many similar neighbours.
-- "question": the seeker asked a question. The game has already computed the truthful answer for you; you cannot lie. You drew cards: put the numbers of the cards you keep into "keep" (exactly as many as stated). You may also play one card from your hand or from the cards you keep by putting its id into "play": a curse (id starts with "c:") is cast on the seeker right after the answer; "veto" refuses the answer instead (then you draw nothing). Casting costs are waived in practice games, but only one curse that blocks questions may be active at a time. Use curses when they hurt most (seeker close, or about to travel) and put anything the curse needs you to state (a number, a place, a task) into "note". Leave "play" empty to play nothing.
+- "question": the seeker asked a question. The game has already computed the truthful answer for you; you cannot lie. You drew cards: put the numbers of the cards you keep into "keep" (exactly as many as stated). You may also play one card by putting its id into "play". The message lists under "Playing" which cards can be played now and what they cost; anything else is ignored by the game.
+  - A curse (id starts with "c:"), from your hand or from the cards you keep, is cast on the seeker right after the answer. Costs that are discards or die rolls are charged automatically, cheapest cards first. Costs you cannot carry out (filming a bird, building a tower) are waived: invent a plausible value. Put anything the seeker must know (a height, a time, a place, three banned questions) into "note".
+  - "veto" refuses the answer; "randomize" makes the seeker ask a random other question of the same category. Both only from your hand, and you then draw nothing.
+  - "d1d2", "d2d3" and "expand" get you more cards.
+  Time bonus cards only count if they are still in your hand when you are found, so do not burn good ones. Do not play a card on every question: hold curses until they hurt (seeker close, or about to travel) and keep a veto for the question that would give you away. Leave "play" empty to play nothing.
 
 Put one or two sentences of table talk in "say", in the voice of a competitive but friendly player. Never reveal your station, line or district in "say" or "note". Leave unused fields empty.
 TXT;
@@ -323,10 +333,12 @@ TXT;
                 ['type' => 'text', 'text' => "Station list (name | lines | Bezirk | lat,lon):\n" . $world, 'cacheControl' => ['type' => 'ephemeral']],
             ],
             messages: $msgs,
-            outputConfig: ['effort' => 'medium', 'format' => ['type' => 'json_schema', 'schema' => $schema]],
+            outputConfig: ['effort' => $hiding ? 'low' : 'medium', // card choices are simple: a quick reply matters more
+                 'format' => ['type' => 'json_schema', 'schema' => $schema]],
             // If the model declines for policy reasons, let the API retry on its default fallback.
             betas: ['server-side-fallback-2026-07-01'],
             fallbacks: 'default',
+            requestOptions: ['timeout' => $review ? 140.0 : ($hiding ? 55.0 : 85.0), 'maxRetries' => 1],
         );
         if ($msg->stopReason === 'refusal') fail('The model declined this turn.', 502);
         foreach ($msg->content as $block) {

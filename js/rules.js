@@ -112,24 +112,24 @@ export const CATS = [
     ask: 'Send me a photo of ___.',
     answers: [],
     items: [
-      { id: 'tree', name: 'A Tree', help: 'Must include the entire tree.' },
-      { id: 'sky', name: 'The Sky', help: 'Phone on the ground, shoot straight up, no zoom.' },
-      { id: 'you', name: 'You', help: 'Selfie, phone perpendicular to ground, arm fully extended, no zoom.' },
-      { id: 'street', name: 'Widest Street', help: 'Both sides of the street must be visible.' },
-      { id: 'tallest', name: 'Tallest Structure in Your Sightline', help: 'Tallest from your perspective. Top and both sides; top in the top third.' },
-      { id: 'building', name: 'Any Building Visible from Station', help: 'Stand directly outside a station entrance. Roof and both sides; top in top third.' },
-      { id: 'tbuilding', name: 'Tallest Building Visible from Station', size: 'M', help: 'Stand outside a station entrance. The station itself does not count.' },
-      { id: 'trace', name: 'Trace Nearest Street/Path', size: 'M', help: 'Trace from intersection to intersection as shown on the map.' },
-      { id: 'two', name: 'Two Buildings', size: 'M', help: 'Bottom and up to four storeys.' },
-      { id: 'restaurant', name: 'Restaurant Interior', size: 'M', help: 'No zoom, through the window from outside.' },
-      { id: 'platform', name: 'Train Platform', size: 'M', help: 'A 2 m x 2 m section with three distinct elements.' },
-      { id: 'park', name: 'Park', size: 'M', help: 'No zoom, phone perpendicular to ground, 2 m from any obstruction.' },
-      { id: 'grocery', name: 'Grocery Store Aisle', size: 'M', help: 'No zoom. Stand at the end of the aisle, shoot straight down it.' },
-      { id: 'worship', name: 'Place of Worship', size: 'M', help: 'A 2 m x 2 m section with three distinct elements.' },
-      { id: 'streets', name: '1 km of Streets Traced', size: 'L', help: 'Continuous, 5 turns, no doubling back, north up.' },
-      { id: 'tmountain', name: 'Tallest Mountain Visible from Station', size: 'L', help: 'Max 3x zoom; top in the top third.' },
-      { id: 'water', name: 'Biggest Body of Water in Your Zone', size: 'L', help: 'Max 3x zoom; both sides or the horizon.' },
-      { id: 'five', name: 'Five Buildings', size: 'L', help: 'Bottom and up to four storeys.' },
+      { id: 'tree', name: 'A Tree', must: ['The entire tree, from the ground to the top'] },
+      { id: 'sky', name: 'The Sky', must: ['Phone lying flat on the ground', 'Shot straight up', 'No zoom'] },
+      { id: 'you', name: 'You', must: ['Selfie of you', 'Arm fully extended', 'Phone held upright (perpendicular to the ground)', 'No zoom'] },
+      { id: 'street', name: 'Widest Street', must: ['The widest street in your zone', 'Both sides of the street visible'] },
+      { id: 'tallest', name: 'Tallest Structure in Your Sightline', must: ['The tallest structure from where you stand', 'Its top and both sides', 'The top sits in the upper third of the picture'] },
+      { id: 'building', name: 'Any Building Visible from Station', must: ['You stand directly outside a station entrance', 'Roof and both sides of the building', 'The top sits in the upper third of the picture'] },
+      { id: 'tbuilding', name: 'Tallest Building Visible from Station', size: 'M', must: ['You stand directly outside a station entrance', 'The tallest building you can see (the station itself does not count)', 'Roof and both sides of the building', 'The top sits in the upper third of the picture'] },
+      { id: 'trace', name: 'Trace Nearest Street/Path', size: 'M', must: ['A drawing of the nearest street or path, as shown on the map', 'From one intersection to the next'] },
+      { id: 'two', name: 'Two Buildings', size: 'M', must: ['Two buildings', 'The bottom of both', 'Up to four storeys of each'] },
+      { id: 'restaurant', name: 'Restaurant Interior', size: 'M', must: ['Taken from outside, through the window', 'The interior is recognisable', 'No zoom'] },
+      { id: 'platform', name: 'Train Platform', size: 'M', must: ['A section of the platform about 2 m x 2 m', 'Three distinct elements in it'] },
+      { id: 'park', name: 'Park', size: 'M', must: ['Phone held upright (perpendicular to the ground)', 'At least 2 m away from any obstruction', 'No zoom'] },
+      { id: 'grocery', name: 'Grocery Store Aisle', size: 'M', must: ['You stand at the end of an aisle', 'Shot straight down the aisle', 'No zoom'] },
+      { id: 'worship', name: 'Place of Worship', size: 'M', must: ['A section of the place of worship about 2 m x 2 m', 'Three distinct elements in it'] },
+      { id: 'streets', name: '1 km of Streets Traced', size: 'L', must: ['1 km of streets, traced in one continuous line', 'Five turns', 'No doubling back', 'North is up'] },
+      { id: 'tmountain', name: 'Tallest Mountain Visible from Station', size: 'L', must: ['The tallest mountain you can see from the station', 'The top sits in the upper third of the picture', 'At most 3x zoom'] },
+      { id: 'water', name: 'Biggest Body of Water in Your Zone', size: 'L', must: ['The biggest body of water in your zone', 'Both sides of it, or the horizon', 'At most 3x zoom'] },
+      { id: 'five', name: 'Five Buildings', size: 'L', must: ['Five buildings', 'The bottom of each', 'Up to four storeys of each'] },
     ],
   },
 ];
@@ -213,3 +213,32 @@ export function cardInfo(id, size = 'M') {
   const p = POWERUPS.find((x) => x.id === id);
   return { type: 'powerup', name: p.name, text: sized(p.text, size), powerup: p };
 }
+
+// ---- paying for a curse with the digital deck (used by Claude as hider) --------------------
+// How much a card is worth keeping: the cheapest ones are discarded first.
+const WORTH = { tb1: 1, tb2: 2, tb3: 3, duplicate: 3, move: 3, d1d2: 4, d2d3: 4, expand: 4, tb4: 5, tb5: 7, randomize: 6, veto: 7 };
+export const worth = (id) => WORTH[id] ?? 6;
+export const cheapest = (hand, n) => [...hand].sort((a, b) => worth(a) - worth(b)).slice(0, n);
+export const removeCards = (hand, ids) => { const h = [...hand]; for (const id of ids) { const i = h.indexOf(id); if (i >= 0) h.splice(i, 1); } return h; };
+const DISCARDS = { hangman: 2, chalice: 1, door: 2, explorer: 2, egg: 2, right: 1, memory: 1, lemon: 1, brain: 99 };
+// hand still contains the curse. at: { size, dist (m to seekers), water (m seekers -> water), away (seekers moved away), endgame, blocking }
+// Returns { ok, why, pay: [cards to discard], die: 'high' | 'even' | null (the roll that makes the curse fizzle) }
+export function castCheck(id, hand, at = {}) {
+  const no = (why) => ({ ok: false, why, pay: [], die: null }), rest = removeCards(hand, ['c:' + id]), c = curse(id);
+  if (!c || rest.length === hand.length) return no('not in hand');
+  if (c.blocks && at.blocking) return no('another blocking curse is still active');
+  if (at.endgame && (id === 'egg' || id === 'lemon')) return no('not allowed in the end game');
+  if (id === 'troll') { const km = [2, 10, 50][ord[at.size || 'M']]; if (!(at.dist >= km * 1000)) return no(`seekers must be at least ${km} km away`); }
+  if (id === 'water' && !(at.water <= 300)) return no('seekers must be within 300 m of water');
+  if (id === 'uturn' && !at.away) return no('seekers must be heading away from you');
+  const n = DISCARDS[id] || 0, pool = id === 'memory' ? rest.filter((x) => x.startsWith('tb')) : id === 'lemon' ? rest.filter((x) => POWERUPS.some((p) => p.id === x)) : rest;
+  if (n !== 99 && pool.length < n) return no(`costs ${n} ${id === 'memory' ? 'time bonus card' : id === 'lemon' ? 'powerup card' : 'other card'}${n > 1 ? 's' : ''} to discard`);
+  return { ok: true, why: '', pay: n === 99 ? rest : cheapest(pool, n), die: id === 'tumble' ? 'high' : id === 'feet' ? 'even' : null };
+}
+// Time bonus of a final hand. A Duplicate still in hand copies the best time bonus.
+export function handBonus(hand, size) {
+  const m = hand.map((id) => cardInfo(id, size).min || 0), best = Math.max(0, ...m);
+  return m.reduce((a, b) => a + b, 0) + best * hand.filter((id) => id === 'duplicate').length;
+}
+// Same pick on every phone for the same question, so Randomize cannot be re-rolled.
+export function seeded(text) { let x = 2166136261; for (const ch of text) { x ^= ch.codePointAt(0); x = Math.imul(x, 16777619) >>> 0; } return () => { x = (x + 0x6d2b79f5) >>> 0; let t = x; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }

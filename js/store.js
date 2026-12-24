@@ -83,7 +83,8 @@ export class Game {
 }
 
 export function fold(events) {
-  const s = { qs: [], q: new Map(), curses: [], chat: [], phases: [], thermo: null, excluded: {}, hz: null, hand: null, endgame: null, log: [] };
+  const s = { qs: [], q: new Map(), curses: [], chat: [], phases: [], thermo: null, excluded: {}, hz: null, hand: null, endgame: null, log: [], round: 1 };
+  let over = false, newHz = false, newHand = false; // a round that ended: the next hiding period starts with a clean map
   for (const e of events) {
     const d = e.data || {};
     switch (e.type) {
@@ -95,12 +96,23 @@ export function fold(events) {
       case 'cc': { const c = s.curses.find((x) => x.id === d.c); if (c) { c.cleared = true; c.clearedTs = e.ts; } break; }
       case 'chat': s.chat.push({ ...d, id: e.uid, ts: e.ts, role: e.role, pid: e.pid }); break;
       case 'eg': s.endgame = d.p === 'no' ? null : { p: d.p, ts: e.ts }; s.log.push({ k: 'phase', p: 'eg-' + d.p, ts: e.ts }); break;
-      case 'phase': if (d.p === 'hiding') s.endgame = null; s.phases.push({ p: d.p, ts: d.t || e.ts }); s.log.push({ k: 'phase', p: d.p, ts: d.t || e.ts, note: d.note }); break;
+      case 'phase':
+        if (d.p === 'hiding') {
+          s.endgame = null;
+          if (over) { s.qs = []; s.curses = []; s.thermo = null; if (!newHz) s.hz = null; if (!newHand) s.hand = null; s.round++; }
+          over = false;
+        }
+        if (d.p === 'found') { over = true; newHz = newHand = false; s.endgame = null; }
+        s.phases.push({ p: d.p, ts: d.t || e.ts }); s.log.push({ k: 'phase', p: d.p, ts: d.t || e.ts, note: d.note }); break;
       case 'poix': { const l = (s.excluded[d.set] ||= []); const i = l.indexOf(d.name); if (d.off && i < 0) l.push(d.name); if (!d.off && i >= 0) l.splice(i, 1); break; }
-      case 'hz': s.hz = d; break;
-      case 'hand': s.hand = d; break;
+      case 'hz': s.hz = d; newHz = true; break;
+      case 'hand': s.hand = d; newHand = true; break;
+      case 'cards': s.log.push({ k: 'cards', text: d.text, ts: e.ts }); break;
     }
   }
+  // Overflowing Chalice: +1 card for the next three answered questions, then it is used up.
+  const ch = s.curses.filter((c) => c.curse === 'chalice' && !c.cleared).pop();
+  s.chaliceUsed = ch ? s.qs.filter((q) => q.ans != null && q.ansTs > ch.ts && !['veto', 'randomized'].includes(q.ans)).length : null;
   // clock: hiding period -> seeking (the hider's time) -> found; pauses stop it
   let hideStart = null, seekStart = null, found = null, paused = 0, pauseAt = null;
   for (const p of s.phases) {
@@ -136,6 +148,7 @@ export class Locator {
     }, (e) => { this.err = e.code === 1 ? 'denied' : e.code === 3 ? 'timeout' : 'unavailable'; this.onChange(); },
     { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
   }
+  restart() { this.stop(); this.start(); } // iOS often stops updating after the app was in the background
   stop() { if (this.wid != null) navigator.geolocation.clearWatch(this.wid); this.wid = null; }
   setManual(p, label) { this.manual = p ? { la: p.la, lo: p.lo, acc: 0, ts: Date.now(), src: 'pin', label } : null; write('hs.manualPos', this.manual); this.onChange(); }
   // 'good' | 'ok' | 'coarse' (probably Precise Location off) | 'none'
@@ -144,13 +157,15 @@ export class Locator {
 
 // Shrink a photo in the browser before upload (phones produce 5-10 MB files).
 export async function uploadPhoto(file, code) {
-  let blob = file;
+  let blob = null;
   try {
     const bmp = await createImageBitmap(file), k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
     const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
     c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-    blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.82)) || file;
-  } catch { /* fall back to the original file */ }
+    blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.82)) ;
+  } catch { blob = null; }
+  // Never send the original file: it can carry the GPS position in its metadata.
+  if (!blob) throw new Error('this picture could not be read. Take it again or use a screenshot of it');
   const fd = new FormData(); fd.append('code', code); fd.append('file', blob, 'photo.jpg');
   return (await api('upload', fd, { timeout: 60000 })).url;
 }

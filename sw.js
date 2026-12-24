@@ -1,5 +1,5 @@
 // Service worker: app shell + map tiles offline, push notifications.
-const V = 'hs-v10';
+const V = 'hs-v11';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/ai.js', 'js/geo.js', 'js/mapview.js', 'js/rules.js', 'js/store.js',
   'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'data/berlin.json', 'manifest.webmanifest', 'img/icon-192.png', 'img/icon.svg'];
 const TILES = 'hs-tiles', TILE_HOST = 'tiles.openfreemap.org';
@@ -53,5 +53,5 @@ self.addEventListener('push', (e) => {
 });
 self.addEventListener('notificationclick', (e) => {
   e.notification.close(); const hash = e.notification.data?.code ? '#g/' + e.notification.data.code : '';
-  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ws) => ws.length ? ws[0].focus() : self.clients.openWindow('./' + hash)));
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ws) => ws.length ? ws[0].focus().then((w) => { if (hash) w.postMessage({ open: hash }); }) : self.clients.openWindow('./' + hash)));
 });

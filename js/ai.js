@@ -1,8 +1,8 @@
 // "Test a hiding spot": Claude plays the seeker against a station you picked.
 // The browser referees: it computes every truthful answer with the same code the
 // real game uses and only sends Claude what a seeker would know.
-import { G, h, toast, ctx, openSheet, pickStation, pickOnMap, refresh, ansLabel, hms, revealCards } from './app.js';
-import { cat, item, qTitle, fmtD, buildDeck, cardInfo, curse } from './rules.js';
+import { G, h, toast, ctx, openSheet, pickStation, pickOnMap, refresh, ansLabel, revealCards, showAnswer } from './app.js';
+import { cat, item, qTitle, fmtD, buildDeck, cardInfo, curse, castCheck, cheapest, removeCards, handBonus, worth } from './rules.js';
 import * as geo from './geo.js';
 import { api } from './store.js';
 
@@ -10,6 +10,15 @@ const MAX_TURNS = 45;
 const st8 = () => G.game.local.ai || null;
 const save = (patch) => G.game.setLocal({ ai: { ...(st8() || {}), ...patch } });
 const station = (name) => { const c = ctx(); return c.byName.get(name) || c.stations.find((s) => s.n.toLowerCase() === String(name).trim().toLowerCase()) || null; };
+// Work started for one game must never write into another one (or into a closed one).
+const alive = (game) => !!game && G.game === game;
+// One request to Claude. Short time limit and a second try: phones drop requests when they lock or go underground.
+async function callAi(game, body, { timeout = 60000, tries = 2 } = {}) {
+  for (let i = 1; ; i++) {
+    try { return await api('ai', { code: game.code, world: world(), ...body }, { timeout }); }
+    catch (err) { if (!alive(game) || i >= tries || /API key|turn limit|Daily Claude limit|SDK missing|Not an AI/i.test(err.message)) throw err.name === 'AbortError' ? new Error('Claude took too long to reply') : err; await new Promise((res) => setTimeout(res, 1500)); }
+  }
+}
 const minutesFor = (a, b) => Math.round(geo.dist(a, b) / 1000 * 2.4) + 5; // ~25 km/h door to door plus a wait
 
 const hiderMode = () => G.game.cfg.aimode === 'hider';
@@ -77,22 +86,25 @@ function apply(m, a) {
 }
 
 async function turn() {
-  const a = structuredClone(st8()); if (!a || a.done || G.aiBusy) return;
+  clearTimeout(G.aiTimer); G.aiTimer = null;
+  const game = G.game, a = structuredClone(st8()); if (!a || a.done || G.aiBusy) return;
   G.aiBusy = true; refresh();
+  // Everything except "auto": the player may have pressed pause while Claude was thinking.
+  const keep = ({ auto, ...rest }) => save(rest);
   try {
     if (!a.messages.length) a.messages.push({ role: 'user', content: stateText(a, 'The hider is hidden. You start here.') });
-    const r = await api('ai', { code: G.game.code, world: world(), messages: a.messages }, { timeout: 120000 });
+    const r = await callAi(game, { messages: a.messages }, { timeout: 90000 }); if (!alive(game)) return;
     const m = r.move; a.messages.push({ role: 'assistant', content: r.raw || JSON.stringify(m) });
     if (m.say) a.log.push({ who: 'claude', text: m.say });
     const result = apply(m, a); a.turns++;
     if (!a.done && a.turns >= MAX_TURNS) { a.done = 'gaveup'; a.log.push({ who: 'ref', text: 'Turn limit reached: Claude did not find you.', cls: 'ok' }); }
     a.messages.push({ role: 'user', content: stateText(a, result) });
-    a.err = null; save(a);
+    a.err = null; a.fails = 0; keep(a);
     const p = station(a.pos), hs = station(a.station); if (p && hs) G.map.fit([p, hs], { top: 90, bottom: Math.round(innerHeight * 0.55), left: 40, right: 40 });
-  } catch (err) { save({ err: err.message, auto: false }); }
-  G.aiBusy = false; refresh();
+  } catch (err) { if (alive(game)) { const fails = (st8().fails || 0) + 1, again = st8().auto && fails < 3; save({ fails: again ? fails : 0, auto: again, err: `${err.message}. ${again ? 'Trying again…' : 'Tap "Next move" to try again.'}` }); } }
+  finally { if (alive(game)) G.aiBusy = false; }
+  refresh();
   if (st8()?.done) { showRoute(); review(); }
-  if (st8()?.auto && !st8().done) setTimeout(turn, 5000); // slow enough to follow on the map
 }
 
 function verdict(a) {
@@ -113,7 +125,7 @@ export function aiRoute() {
 function showRoute() { const a = st8(), pts = [...(a.path || []).map(station), station(a.station)].filter(Boolean); if (pts.length) G.map.fit(pts, { top: 100, bottom: 120, left: 50, right: 50 }); }
 // After the game: a written assessment of the station from the full record plus measured facts.
 async function review() {
-  const a = st8(); if (!a?.done || a.review || G.revBusy) return; G.revBusy = true; refresh();
+  const game = G.game, a = st8(); if (!a?.done || a.review || G.revBusy) return; G.revBusy = true; refresh();
   try {
     const c = ctx(), st = station(a.station), near = (set, label) => { const l = c.sets[set] || []; if (!l.length) return null; const n = geo.nearest(l, st); return `nearest ${label}: ${n.p.n} (${fmtD(n.d)})`; };
     const sameLen = c.stations.filter((x) => x.n.length === st.n.length).length, onLines = new Set(c.lines.filter((l) => l.names.includes(st.n)).flatMap((l) => l.names)).size;
@@ -123,10 +135,11 @@ async function review() {
       `Distance to water: ${fmtD(geo.distToLayer(st, c.layers.water))}. To the nearest Bezirk border: ${fmtD(geo.distToLayer(st, c.layers.bezirk))}. To the Berlin city border: ${fmtD(geo.distToLayer(st, c.layers.land))}.`,
       `Outcome: ${a.done === 'found' ? 'the seeker named the station' : 'the seeker ran out of turns'} after ${a.asked.length} questions, ${a.min} simulated minutes and ${a.wrong} wrong guess(es). Stations still possible at the end: ${possible().length}.`,
       `Seeker route: ${(a.path || []).join(' -> ')}.`, 'Game record:', ...a.log.map((l) => (l.who === 'claude' ? 'Seeker said: ' : '- ') + l.text)];
-    const r = await api('ai', { code: G.game.code, world: world(), task: 'review', messages: [{ role: 'user', content: facts.join('\n').slice(0, 11500) }] }, { timeout: 150000 });
+    const r = await callAi(game, { task: 'review', messages: [{ role: 'user', content: facts.join('\n').slice(0, 11500) }] }, { timeout: 150000 }); if (!alive(game)) return;
     save({ review: r.move, reviewErr: null });
-  } catch (err) { save({ reviewErr: err.message }); }
-  G.revBusy = false; refresh();
+  } catch (err) { if (alive(game)) save({ reviewErr: err.message }); }
+  finally { if (alive(game)) G.revBusy = false; }
+  refresh();
 }
 const bullets = (title, list) => list?.length ? [h('div', { class: 'group' }, title), h('ul', { style: 'margin:0;padding-left:20px' }, list.map((t) => h('li', {}, t)))] : [];
 
@@ -144,7 +157,7 @@ export function aiSheet(s) {
       h('button', { class: 'btn primary block', onclick: () => {
         if (!hs) return toast('Choose your hiding station first'); if (hs.n === ss.n) return toast('Start and hiding station must differ');
         G.game.emit('hz', { station: hs.n }, 'h');
-        save({ station: hs.n, spot: d.spot, pos: ss.n, path: [ss.n], prev: null, min: 0, wrong: 0, turns: 0, cards: 0, asked: [], messages: [], log: [], done: null, auto: true, err: null }); turn();
+        save({ station: hs.n, spot: d.spot, pos: ss.n, path: [ss.n], prev: null, min: 0, wrong: 0, turns: 0, cards: 0, asked: [], messages: [], log: [], done: null, auto: true, err: null }); openSheet(aiSheet); turn();
       } }, 'Start the test'));
     return;
   }
@@ -166,88 +179,145 @@ export function aiSheet(s) {
   if (a.err) s.body.append(h('div', { class: 'banner warn' }, h('span', { class: 'small' }, a.err)));
   if (G.aiBusy) s.body.append(h('p', { class: 'muted center' }, 'Claude is thinking…'));
   s.body.append(a.done ? null : h('div', { class: 'row' }, h('button', { class: 'btn primary grow', disabled: !!G.aiBusy, onclick: turn }, 'Next move'),
-    h('button', { class: 'btn grow', onclick: () => { save({ auto: !a.auto }); if (!a.auto) turn(); } }, a.auto ? '⏸ Pause auto-play' : '▶ Auto-play')),
+    h('button', { class: 'btn grow', onclick: () => { const on = !st8().auto; save({ auto: on, err: null }); if (on) turn(); } }, a.auto ? '⏸ Pause auto-play' : '▶ Auto-play')),
   a.done ? h('p', { class: 'small muted center' }, 'To test another station, start a new test from the home screen.') : null);
   if (!a.done) setTimeout(() => { s.body.scrollTop = s.body.scrollHeight; }, 0);
 }
 
 // ---- Claude as hider: you seek with the normal game screen ---------------------------
-// Answers are always computed by the game (Claude cannot lie); Claude picks the station,
-// chooses which cards to keep and decides when to veto or curse you.
+// Answers are always computed by the game (Claude cannot lie, and you always get one, even if
+// Claude does not reply). Claude picks the station, chooses which cards to keep and what to play.
 const say = (text) => text && G.game.emit('chat', { text, from: '🤖 Claude' });
-async function ask(a, content) {
-  a.messages.push({ role: 'user', content });
-  const r = await api('ai', { code: G.game.code, world: world(), messages: a.messages }, { timeout: 120000 });
-  a.messages.push({ role: 'assistant', content: r.raw || JSON.stringify(r.move) }); return r.move;
+const note = (text) => G.game.emit('cards', { text });
+const s1 = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+async function ask(game, a, content) {
+  // Keep the conversation short: the last few turns are enough, every message carries the full hand.
+  const hist = a.messages.slice(-20); while (hist.length && hist[0].role !== 'user') hist.shift();
+  const r = await callAi(game, { messages: [...hist, { role: 'user', content }] });
+  a.messages = [...hist, { role: 'user', content }, { role: 'assistant', content: r.raw || JSON.stringify(r.move) }]; return r.move;
 }
 const cardLine = (id, i) => { const ci = cardInfo(id, G.game.cfg.size); return `${i != null ? i + ': ' : ''}[${id}] ${ci.name}: ${ci.text}`; };
+// Cards Claude cannot really use: they need a picture, a drawing or a live game from the hider, or a move to a new zone.
+export const claudeDeck = () => buildDeck(['tourist', 'hangman', 'labyrinth', 'cuisine', 'zoologist', 'car']).filter((id) => id !== 'move');
 async function hide() {
-  if (G.aiBusy) return; G.aiBusy = true; refresh();
-  const a = { mode: 'hider', deck: buildDeck(['tourist']), hand: [], messages: [], done: null, err: null, start: G.game.now(), wrong: 0 };
+  if (G.aiBusy) return; const game = G.game; G.aiBusy = true; refresh();
+  const a = { mode: 'hider', deck: claudeDeck(), hand: [], max: 6, messages: [], done: null, err: null, start: G.game.now(), wrong: 0, min: 0 };
   const hbf = station('Hauptbahnhof'); if (hbf) { G.loc.setManual(hbf, hbf.n); G.map.flyTo(hbf, 11); } // you start at Hauptbahnhof and travel by tapping stations
   try {
     const me = G.loc.pos && geo.nearestStation(ctx(), G.loc.pos).p;
-    const m = await ask(a, `Turn type: hide. The seeker starts ${me ? 'near ' + me.n : 'somewhere in central Berlin'}. Choose your hiding station.`);
-    a.station = (station(m.station) || ctx().stations[Math.floor(Math.random() * ctx().stations.length)]).n;
-    save(a); G.game.emit('phase', { p: 'seeking', t: G.game.now() }); say(m.say || 'I am hidden. Come and find me.');
-  } catch (err) { G.game.setLocal({ ai: { err: err.message } }); }
-  G.aiBusy = false; refresh();
+    const m = await ask(game, a, `Turn type: hide. The seeker starts ${me ? 'near ' + me.n : 'somewhere in central Berlin'}. Choose your hiding station.`); if (!alive(game)) return;
+    a.station = (station(m.station) || ctx().stations[Math.floor(Math.random() * ctx().stations.length)]).n; a.start = G.game.now();
+    save(a); G.game.emit('phase', { p: 'seeking', t: G.game.now() }); say(clean(m.say, a.station) || 'I am hidden. Come and find me.');
+  } catch (err) { if (alive(game)) G.game.setLocal({ ai: { err: err.message } }); }
+  finally { if (alive(game)) G.aiBusy = false; }
+  refresh();
 }
+// Claude is told not to name its station; if it slips, the line is dropped.
+const clean = (text, name) => { const t = String(text || '').trim(); return t.toLowerCase().includes(name.toLowerCase()) ? '' : t; };
+// What to keep when Claude does not say (or says something impossible).
+const bestOf = (cards, n) => [...cards.keys()].sort((x, y) => worth(cards[y]) - worth(cards[x])).slice(0, n);
+const playable = (id, hand, at) => id.startsWith('c:') ? castCheck(id.slice(2), hand, at)
+  : ['d1d2', 'd2d3'].includes(id) ? (hand.length > (id === 'd1d2' ? 1 : 2) ? { ok: true } : { ok: false, why: 'not enough other cards to discard' })
+    : { ok: ['veto', 'randomize', 'expand'].includes(id), why: 'cannot be played now' };
+
 async function answer(q) {
-  const a = structuredClone(st8()), c = ctx(), st = station(a.station), c0 = cat(q.cat), it = item(q.cat, q.item) || {};
-  G.aiBusy = true;
+  const game = G.game, a = structuredClone(st8()), c = ctx(), st = station(a.station), c0 = cat(q.cat), it = item(q.cat, q.item) || {};
+  G.aiBusy = true; const size = game.cfg.size, S = game.state;
   try {
-    const usable = q.cat !== 'photos' && it.auto !== 'manual' && (it.auto || q.cat === 'radar' || q.cat === 'thermometer');
-    const ev = usable ? geo.evaluate(q, st, st, c) : { ans: null };
-    if (ev.ans == null) { G.game.emit('a', { q: q.id, ans: 'cannot' }); say(q.cat === 'photos' ? 'No photos in a practice game, sorry. Ask me something else.' : 'I cannot answer that one in practice mode.'); }
-    else {
-      const drawn = a.deck.splice(0, c0.draw), near = q.pos ? `${fmtD(geo.dist(q.pos, st))} from you, near ${geo.nearestStation(c, q.pos).p.n}` : 'position unknown';
-      const blocking = G.game.state.active.some((x) => curse(x.curse)?.blocks);
-      const m = await ask(a, [`Turn type: question. You are hiding at ${st.n}. The seeker (${near}) asked: "${q.title}".`, `Truthful answer: ${ansLabel({ ...q, ans: ev.ans })}. ${ev.text || ''}`,
-        `You drew (keep ${c0.keep}):`, ...drawn.map(cardLine), a.hand.length ? 'Your hand:\n' + a.hand.map((id) => cardLine(id)).join('\n') : 'Your hand is empty.',
-        blocking ? 'A blocking curse is already active, so do not cast another blocking one.' : '', `Questions answered so far: ${G.game.state.qs.length - 1}.`].filter(Boolean).join('\n'));
-      if (m.play === 'veto' && a.hand.includes('veto')) { a.hand.splice(a.hand.indexOf('veto'), 1); a.deck.push(...drawn); G.game.emit('a', { q: q.id, ans: 'veto', n: `🚫 ${q.title}: vetoed` }); }
-      else {
-        let keep = [...new Set((m.keep || []).filter((i) => Number.isInteger(i) && i >= 0 && i < drawn.length))].slice(0, c0.keep);
-        for (let i = 0; keep.length < Math.min(c0.keep, drawn.length); i++) if (!keep.includes(i)) keep.push(i);
-        a.hand.push(...keep.map((i) => drawn[i]));
-        G.game.emit('a', { q: q.id, ans: ev.ans, n: `✅ ${q.title}: ${ansLabel({ ...q, ans: ev.ans })}` });
-        if (String(m.play).startsWith('c:') && a.hand.includes(m.play)) { const cu = curse(m.play.slice(2)); a.hand.splice(a.hand.indexOf(m.play), 1); G.game.emit('curse', { curse: cu.id, note: (m.note || '').slice(0, 300), n: '🪄 You got cursed! Open the app to reveal the card.' }); revealCards(['c:' + cu.id], 'Claude cast a curse on you!'); }
-        while (a.hand.length > 6) { const i = a.hand.findIndex((id) => id === 'tb1'); a.hand.splice(i >= 0 ? i : 0, 1); }
-      }
-      say(m.say);
+    const usable = practiceOk(q.cat, it), ev = usable ? geo.evaluate(q, st, st, c) : { ans: null };
+    if (ev.ans == null) { game.emit('a', { q: q.id, ans: 'cannot' }); say(q.cat === 'photos' ? 'No photos in a practice game, sorry. Ask me something else.' : 'I cannot answer that one in practice mode.'); showAnswer(q.id, 'No cards drawn, no time lost.'); return; }
+    // 1. Draw. A repeated question is paid several times; an Overflowing Chalice adds a card.
+    const sets = Math.max(1, q.times || 1), per = c0.draw + (S.chaliceUsed != null && S.chaliceUsed < 3 ? 1 : 0), drawn = a.deck.slice(0, per * sets), max = a.max || 6;
+    const seekerPos = q.pos || G.loc.pos, d = seekerPos ? geo.dist(seekerPos, st) : null;
+    const at = { size, dist: d, water: seekerPos ? geo.distToLayer(seekerPos, c.layers.water) : Infinity, away: a.lastD != null && d != null && d > a.lastD + 200,
+      endgame: S.endgame?.p === 'on', blocking: S.active.some((x) => curse(x.curse)?.blocks) };
+    const all = [...a.hand, ...drawn], can = [...new Set(all)].filter((id) => !id.startsWith('tb') && id !== 'duplicate').map((id) => { const k = (id === 'veto' || id === 'randomize') && !a.hand.includes(id) ? { ok: false, why: 'just drawn, usable from the next question on' } : playable(id, all, at); return `[${id}] ${k.ok ? 'can be played now' + (k.pay?.length ? `, costs ${s1(k.pay.length, 'card')}` : '') + (k.die ? ', needs a lucky die roll' : '') : 'NOT playable: ' + k.why}`; });
+    // 2. Let Claude decide. No reply? Then the game picks the best cards, so the answer still arrives.
+    let m = null, err = null;
+    try {
+      m = await ask(game, a, [`Turn type: question. You are hiding at ${st.n}. The seeker (${d == null ? 'position unknown' : `${fmtD(d)} from you, near ${geo.nearestStation(c, seekerPos).p.n}`}) asked: "${q.title}".`, `Truthful answer: ${ansLabel({ ...q, ans: ev.ans })}. ${ev.text || ''}`,
+        `You draw ${drawn.length}, keep ${c0.keep * sets}:`, ...drawn.map(cardLine), a.hand.length ? `Your hand (limit ${max}):\n` + a.hand.map((id) => cardLine(id)).join('\n') : 'Your hand is empty.',
+        can.length ? 'Playing:\n' + can.join('\n') : '', `Questions answered so far: ${S.qs.length - 1}.`].filter(Boolean).join('\n'));
+    } catch (e) { err = e.message; }
+    if (!alive(game)) return;
+    if (game.state.q.get(q.id)?.ans != null) return; // answered or changed by hand in the meantime
+    const lines = [], play = String(m?.play || '').replace(/[[\]\s]/g, ''), left = () => `${a.hand.length} of ${a.max || 6} cards in hand`;
+    if ((play === 'veto' || play === 'randomize') && a.hand.includes(play)) { // played instead of answering: no draw
+      a.hand = removeCards(a.hand, [play]);
+      const txt = `🃏 Claude played ${play === 'veto' ? 'Veto' : 'Randomize'} from hand · ${left()}`;
+      save({ hand: a.hand, messages: a.messages, lastD: d, err }); note(txt);
+      game.emit('a', { q: q.id, ans: play === 'veto' ? 'veto' : 'randomized' }); say(clean(m.say, st.n)); showAnswer(q.id, txt); return;
     }
-    a.err = null; save(a);
-  } catch (err) { save({ err: err.message, stuck: q.id }); }
-  G.aiBusy = false; refresh();
+    // 3. Keep cards: at most c0.keep out of each set of drawn cards.
+    a.deck.splice(0, drawn.length); const kept = [];
+    for (let k = 0; k < sets; k++) {
+      const from = k * per, set = drawn.slice(from, from + per), n = Math.min(c0.keep, set.length);
+      const want = [...new Set((m?.keep || []).filter((i) => Number.isInteger(i) && i >= from && i < from + set.length))].map((i) => i - from).slice(0, n);
+      for (const i of bestOf(set, set.length)) if (want.length < n && !want.includes(i)) want.push(i);
+      kept.push(...want.map((i) => set[i]));
+    }
+    a.hand.push(...kept); lines.push(`🃏 Claude drew ${s1(drawn.length, 'card')} and kept ${kept.length}`);
+    // 4. Play one card, costs included.
+    let cast = null;
+    if (a.hand.includes(play) && playable(play, a.hand, at).ok) {
+      if (play.startsWith('c:')) {
+        const cu = curse(play.slice(2)), k = castCheck(cu.id, a.hand, at), roll = 1 + Math.floor(Math.random() * 6), fizzle = k.die === 'high' ? roll >= 5 : k.die === 'even' ? roll % 2 === 0 : false;
+        a.hand = removeCards(a.hand, [play, ...k.pay]);
+        lines.push(`🪄 Played ${kept.includes(play) ? 'the curse it just drew' : 'a curse from hand'}${k.pay.length ? `, discarded ${s1(k.pay.length, 'card')} to pay for it` : ''}${k.die ? ` · 🎲 rolled ${roll}${fizzle ? ': the curse has no effect' : ''}` : ''}`);
+        if (!fizzle) cast = cu;
+      } else if (play !== 'veto' && play !== 'randomize') {
+        a.hand = removeCards(a.hand, [play]);
+        if (play === 'expand') a.max = max + 1; else a.hand = removeCards(a.hand, cheapest(a.hand, play === 'd1d2' ? 1 : 2));
+        const n = play === 'expand' ? 1 : play === 'd1d2' ? 2 : 3; a.hand.push(...a.deck.splice(0, n)); lines.push(`⚡ Played ${cardInfo(play, size).name}`);
+      }
+    }
+    const over = a.hand.length - (a.max || 6); if (over > 0) { a.hand = removeCards(a.hand, cheapest(a.hand, over)); lines.push(`Discarded ${s1(over, 'card')} (hand limit)`); }
+    lines.push(left()); if (err) lines.push(`Claude did not reply (${err.replace(/\.$/, "")}), so the game chose the cards`);
+    // 5. Tell the player. Save the hand first: nothing below may be repeated.
+    const text = lines.join(' · ');
+    save({ hand: a.hand, deck: a.deck, max: a.max || 6, messages: a.messages, lastD: d, err, min: (st8().min || 0) + c0.min });
+    note(text); game.emit('a', { q: q.id, ans: ev.ans }); say(clean(m?.say, st.n));
+    if (cast) game.emit('curse', { curse: cast.id, note: clean(m.note, st.n).slice(0, 300) });
+    showAnswer(q.id, text);
+    if (cast) revealCards(['c:' + cast.id], 'Claude cast a curse on you!');
+  } catch (err) { // never leave a question hanging
+    console.error(err); if (alive(game) && game.state.q.get(q.id)?.ans == null) game.emit('a', { q: q.id, ans: 'cannot' });
+  } finally { if (alive(game)) G.aiBusy = false; refresh(); }
 }
-// Called on every refresh: answer the oldest open question.
+// Questions that work without a real person at the other end.
+export const practiceOk = (cid, it) => cid !== 'photos' && it.auto !== 'manual' && !!(it.auto || cid === 'radar' || cid === 'thermometer');
+export const practiceTravel = (from, to) => { const a = st8(); if (hiderMode() && a?.station && !a.done && from) save({ min: (a.min || 0) + minutesFor(from, to) }); };
+// Called once a second and on every refresh: keeps Claude moving, also after the app was closed or in the background.
 export function aiTick() {
-  const a = st8(); if (!hiderMode() || !a?.station || a.done || G.aiBusy) return;
-  if (G.game.state.endgame?.p === 'ask') { const st = station(a.station), ok = G.loc.pos && geo.dist(G.loc.pos, st) <= ctx().zone; G.game.emit('eg', { p: ok ? 'on' : 'no' }); say(ok ? 'You are in my zone. End game: I am staying put.' : 'You are not in my zone yet.'); return; }
-  const q = G.game.state.pending[0]; if (q && a.stuck !== q.id) answer(q);
+  const a = st8(), game = G.game; if (G.aiBusy || !a?.station || a.done) return;
+  if (!hiderMode()) { if (a.auto && !G.aiTimer && !document.hidden) G.aiTimer = setTimeout(() => { if (!alive(game)) return; G.aiTimer = null; if (st8()?.auto) turn(); }, 5000); return; } // slow enough to follow on the map
+  if (G.game.state.endgame?.p === 'ask') { const st = station(a.station), ok = G.loc.pos && geo.dist(G.loc.pos, st) <= ctx().zone; G.game.emit('eg', { p: ok ? 'on' : 'no' }); const t = ok ? 'You are in my zone. End game: I am staying put.' : 'You are not in my zone yet.'; say(t); toast('🤖 ' + t, 5000); return; }
+  const q = G.game.state.pending[0]; if (q) answer(q);
 }
 function hiderSheet(s) {
   const a = st8(), size = G.game.cfg.size; s.setTitle('🤖 Claude is hiding');
   if (!a?.station) {
-    s.body.append(h('p', { class: 'small muted' }, 'Claude picks a station and hides there. You are the seeker and start at Hauptbahnhof. You do not have to move for real: tap any station on the map (or Ask → Travel) to go there. Ask questions with the normal Ask button and get real answers, cards drawn against you and the occasional curse. Photos are not available in practice games.'),
+    s.body.append(h('p', { class: 'small muted' }, 'Claude picks a station and hides there. You are the seeker and start at Hauptbahnhof. You do not have to move for real: tap any station on the map (or Ask → Travel) to go there. Ask questions with the normal Ask button. You always get a true answer, and you see how many cards Claude draws, keeps and plays. Photo questions are switched off in practice games.'),
       a?.err ? h('div', { class: 'banner warn' }, h('span', { class: 'small' }, a.err)) : null,
       h('button', { class: 'btn primary block', disabled: !!G.aiBusy, onclick: hide }, G.aiBusy ? 'Claude is choosing a station…' : 'Let Claude hide'));
     return;
   }
-  const qs = G.game.state.qs.length, t = hms((a.doneTs || G.game.now()) - a.start);
-  s.body.append(h('div', { class: 'row wrap' }, h('span', { class: 'tag' }, `⏱ ${t}`), h('span', { class: 'tag' }, `❓ ${qs} questions`), h('span', { class: 'tag' }, `🃏 Claude holds ${a.hand.length} cards`)));
-  if (a.err) s.body.append(h('div', { class: 'banner warn' }, h('span', { class: 'small' }, a.err)), h('button', { class: 'btn block', onclick: () => { save({ err: null, stuck: null }); } }, 'Try again'));
+  const qs = G.game.state.qs.length, t = `${a.min || 0} min`, last = G.game.state.log.filter((l) => l.k === 'cards').pop();
+  s.body.append(h('div', { class: 'row wrap' }, h('span', { class: 'tag' }, `⏱ ${t}`), h('span', { class: 'tag' }, `❓ ${qs} questions`), h('span', { class: 'tag' }, `🃏 Claude holds ${a.hand.length}/${a.max || 6} cards`)),
+    h('p', { class: 'small muted' }, 'Simulated time: travel plus 5 minutes per question and 10 per wrong guess.'));
+  if (G.aiBusy) s.body.append(h('p', { class: 'muted center' }, 'Claude is thinking…'));
+  if (last) s.body.append(h('div', { class: 'card small' }, last.text));
+  if (a.err) s.body.append(h('div', { class: 'banner warn' }, h('span', { class: 'small' }, `Last reply from Claude failed: ${a.err}. You still get true answers; the game picks Claude's cards until Claude is back.`)));
   if (a.done) {
-    const bonus = a.hand.reduce((n, id) => n + (cardInfo(id, size).min || 0), 0);
-    s.body.append(h('div', { class: 'suggest' }, h('div', { class: 'big' }, a.done === 'found' ? `Found: ${a.station}` : `Claude was at ${a.station}`), h('div', {}, `${qs} questions, ${t}, ${a.wrong} wrong guess(es). Claude's time bonus in hand: +${bonus} min.`)),
+    const bonus = handBonus(a.hand, size);
+    s.body.append(h('div', { class: 'suggest' }, h('div', { class: 'big' }, a.done === 'found' ? `Found: ${a.station}` : `Claude was at ${a.station}`), h('div', {}, `${qs} questions, ${t}, ${a.wrong} wrong guess(es). Claude's time bonus in hand: +${bonus} min, so Claude scores ${(a.min || 0) + bonus} min.`)),
       h('div', { class: 'group' }, 'Claude\'s final hand'), ...a.hand.map((id) => h('div', { class: 'cardc ' + cardInfo(id, size).type }, h('b', {}, cardInfo(id, size).name))));
     return;
   }
   const done = (how) => { save({ done: how, doneTs: G.game.now() }); G.game.emit('phase', { p: 'found', t: G.game.now() }); };
   s.body.append(h('p', { class: 'small muted' }, 'Ask questions from the Ask tab. When you think you know where Claude is, name the station.'),
     h('button', { class: 'btn primary block', onclick: () => pickStation('Claude is hiding at…', (x) => {
-      if (x.n === a.station) { done('found'); toast('🎯 Correct!'); } else { save({ wrong: a.wrong + 1 }); toast(`Not at ${x.n}. Keep looking.`, 4000); }
+      if (x.n === a.station) { done('found'); toast('🎯 Correct!'); } else { save({ wrong: st8().wrong + 1, min: (st8().min || 0) + 10 }); toast(`Not at ${x.n} (+10 min). Keep looking.`, 4000); }
       openSheet(aiSheet);
     }) }, '🎯 Name the station'),
     h('button', { class: 'btn block ghost', onclick: () => { if (confirm('Give up and reveal the station?')) done('gaveup'); } }, 'Give up and reveal'));

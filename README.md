@@ -7,7 +7,8 @@ A phone web app (PWA) for playing *Jet Lag: The Game – Hide + Seek* (metric ed
 - **Answer help for the hider.** The hider sees the seekers and gets a suggested truthful answer for each question, with a warning when the call is too close to trust. The hider's position never leaves the hider's phone.
 - **Stations stay hidden.** U-Bahn, S-Bahn, regional and tram stops are known to the app (for line and name questions) but are not drawn unless you switch them on. Only the hider sees how many stations still fit the answers.
 - **Works underground.** The app, the Berlin map (after "Download Berlin map") and all tools work offline; changes are sent when the phone is back online. Position can be set by station name or by pin.
-- **Practice against Claude** (optional, needs an Anthropic API key): Claude seeks to test how well a station hides you, or Claude hides and you seek, cards and curses included.
+- **Practice against Claude** (optional, needs an Anthropic API key): Claude seeks to test how well a station hides you, or Claude hides and you seek, cards and curses included. You always get a true answer, even when Claude does not reply, and you see how many cards it draws, keeps and plays.
+- **Photo checklist.** For every photo question the hider sees what the picture must show and checks it before sending.
 
 ## Put it on your web space
 

@@ -117,3 +117,6 @@ canvas.mask { position: absolute; left: 0; top: 0; pointer-events: none; }
 .reel::before, .reel::after { content: ''; position: absolute; left: 0; right: 0; height: 56px; z-index: 1; pointer-events: none; } .reel::before { top: 0; background: linear-gradient(#fff, rgba(255,255,255,.2)); } .reel::after { bottom: 0; background: linear-gradient(rgba(255,255,255,.2), #fff); }
 .reel .strip > div { height: 56px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; padding: 0 12px; text-align: center; }
 .reel .strip > div.hit { color: #fff; background: var(--c); }
+.must { gap: 6px; } .must .tick { border: 0; background: none; text-align: left; padding: 8px 0 8px 34px; min-height: 40px; position: relative; font-weight: 600; }
+.must .tick::before { content: ""; position: absolute; left: 0; top: 9px; width: 22px; height: 22px; border-radius: 7px; border: 2px solid #b6bbc9; display: grid; place-items: center; font-size: 15px; line-height: 1; box-sizing: border-box; }
+.must .tick.on::before { content: "✓"; background: var(--ok); border-color: var(--ok); color: #fff; }
